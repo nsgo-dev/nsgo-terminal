@@ -856,8 +856,27 @@ func (s *runState) dispatch(ctx context.Context, cmd string, args []string) erro
 	// Resource commands
 	case "session":
 		return s.cmdSession(ctx, args)
-	case "window":
+	case "window", "tab":
 		return s.cmdWindow(ctx, args)
+	case "app":
+		return s.cmdApp(ctx, args)
+	case "rename":
+		resource, rest, err := s.extractLeadingCommand(args)
+		if err != nil {
+			return err
+		}
+		switch resource {
+		case "tab", "window":
+			return s.cmdWindowRename(ctx, rest)
+		case "pane", "block":
+			return s.cmdBlockRename(ctx, rest)
+		case "session":
+			return s.cmdSessionRename(ctx, rest)
+		case "client":
+			return s.cmdClientRename(ctx, rest)
+		default:
+			return errUsage("rename requires tab, pane, session, or client followed by [TARGET] LABEL")
+		}
 	case "block":
 		return s.cmdBlock(ctx, args)
 	case "client":
@@ -956,7 +975,9 @@ Layout Commands:
 
 Resource Commands:
   session <subcommand>          Manage sessions (new, ls, inspect, rename, move, kill)
-  window <subcommand>           Manage windows (new, ls, inspect, focus, move, rename, close)
+  tab, window <subcommand>      Manage tabs (new, ls, inspect, focus, next, previous, move, rename, close)
+  rename TYPE [TARGET] LABEL    Rename a tab, pane, session, or client
+  app <subcommand>              Control a native desktop window (maximize, restore, minimize, fullscreen, new, close)
   block <subcommand>            Manage blocks (new, ls, inspect, focus, types, send, capture, ...)
   client <subcommand>           Manage connected clients (ls, inspect, rename)
 
@@ -973,11 +994,11 @@ Server, Config & Utility Commands:
   pair <subcommand>             Pair mobile/remote devices via QR code (open, status, confirm, reject, close, ls, remove)
   config <check|reload|path>    Validate or reload Lua configuration
   keymap                        Show active keybindings, modes, and config hash
-  hosts <ls|add|remove>         Manage remote host shortcuts
+  hosts <ls|add|edit|check|remove>  Manage remote host shortcuts
   whoami                        Show caller identity, server info, and context
-  terminfo <show|install>       Inspect or install terminal info
+  terminfo <status|show|setup|install>       Inspect or install terminal info
   completion <bash|zsh|fish>    Generate shell completion script
-  skill <show|setup|remove>     Manage AI coding agent guide
+  skill <status|show|setup|remove>     Manage AI coding agent guide
   version                       Print CLI version and API revision
   help [COMMAND]                Show help for a command
 
@@ -998,6 +1019,16 @@ Global Flags:
 }
 
 var commandHelpText = map[string]string{
+	"rename": `Usage: weft rename <tab|pane|session|client> [TARGET] LABEL
+`,
+	"app": `Usage: weft [-C CLIENT] app <new|close|minimize|maximize|restore|fullscreen>
+
+Control the native desktop window of the sole GUI client, or select one with -C or WEFT_CLIENT.
+  maximize [--on|--off|--toggle]  Maximize in place (default: on)
+  restore                         Undo maximization
+  fullscreen [--on|--off|--toggle] Enter or exit full screen (default: toggle)
+Use "weft zoom" for a pane and "weft tab" for a tab.
+`,
 	"new": `Usage: weft new [NAME] [--dir DIR] [--host HOST] [-- COMMAND...]
 
 Create a new Weft session (alias of 'weft session new').
@@ -1022,7 +1053,7 @@ List active Weft sessions (alias: ls).
 
 Run a command synchronously inside an existing interactive shell pane and return its output and exact exit code.
 `,
-	"pane": `Usage: weft pane <run|exec|list|capture|split|close> [args...]
+	"pane": `Usage: weft pane <run|exec|list|capture|split|focus|resize|rename|zoom|close|BLOCK_COMMAND> [args...]
 
 Concise aliases for operating on terminal panes.
 `,
@@ -1208,18 +1239,22 @@ Subcommands:
   inspect [SESSION]        Show full session view
   rename [SESSION] LABEL   Rename a session
   move [SESSION] INDEX     Move session to 0-based index
+  move [SESSION] --index N | --before SESSION | --after SESSION  Named indexes start at 1
   kill SESSION...          Destroy one or more sessions
   undo-close               Undo the last closed block/window in the session
 `,
-	"window": `Usage: weft window <subcommand> [args...]
+	"window": `Usage: weft window <subcommand> [args...]  (alias: weft tab)
 
 Subcommands:
-  new [NAME] [-- CMD...]   Create a new window in the session
+  new [NAME] [-- CMD...]   Create a tab (-c DIR, --env NAME=VALUE, --focus or --no-focus)
   ls, list                 List windows in the session
   inspect [WINDOW]         Inspect a window
   focus [WINDOW]           Focus a window (--next / --prev supported)
-  move [WINDOW] INDEX      Move window to index (or --to-session SESSION)
-  rename [WINDOW] LABEL    Rename a window
+  move [WINDOW] INDEX      Move a tab to a zero-based position
+  move [WINDOW] [--to SESSION [--focus]] [--index N | --before TAB | --after TAB]
+                           Named indexes start at 1. Legacy --to-session focuses the moved tab.
+  rename [WINDOW] LABEL    Rename a tab (default: caller's tab, then active tab)
+  next, previous           Cycle through tabs
   close [WINDOW]           Close a window
 `,
 	"block": `Usage: weft block <subcommand> [args...]
@@ -1244,7 +1279,7 @@ Subcommands:
 	"client": `Usage: weft client <subcommand> [args...]
 
 Subcommands:
-  ls, list                 List connected clients
+  ls, list [-q] [--short]  List clients or print just their IDs with -q
   inspect [CLIENT]         Inspect a connected client
   rename [CLIENT] LABEL    Set a client's label
 `,
@@ -1340,13 +1375,15 @@ Flags:
 Subcommands:
   ls, list                 List saved remote hosts
   add LABEL ADDRESS        Add or update a host shortcut in hosts.list
+  edit LABEL [--label NEW] [--endpoint ADDRESS]  Update a saved host
+  check [LABEL...]         Check selected or all hosts without starting a local daemon
   remove LABEL_OR_ID       Remove a host shortcut from hosts.list
 `,
 	"whoami": `Usage: weft whoami [flags]
 
 Display caller identity, server endpoint, PID, version, and current session/window/block context.
 `,
-	"terminfo": `Usage: weft terminfo <show|install>
+	"terminfo": `Usage: weft terminfo <status|show|setup|install>
 
 Inspect or install the Weft terminal type definition (xterm-256color).
 `,
@@ -1354,7 +1391,7 @@ Inspect or install the Weft terminal type definition (xterm-256color).
 
 Generate shell completion scripts for bash, zsh, or fish.
 `,
-	"skill": `Usage: weft skill <show|setup|remove>
+	"skill": `Usage: weft skill <status|show|setup|remove>
 
 Display, install, or remove the built-in AI coding agent guide for Weft CLI.
 `,
@@ -1365,6 +1402,9 @@ Print CLI version, commit, build timestamp, API revision, and Go runtime version
 }
 
 func (s *runState) printCommandHelp(cmd string, _ []string) {
+	if cmd == "tab" {
+		cmd = "window"
+	}
 	if txt, ok := commandHelpText[cmd]; ok {
 		fmt.Fprint(s.stdout, txt)
 		return

@@ -63,6 +63,8 @@ weft pane run -b blk_01j9 -- git status -sb
 weft pane list --json
 weft pane capture blk_01j9 --lines 80
 weft pane split --split=right
+weft pane rename blk_01j9 logs
+weft pane zoom blk_01j9 --on
 weft pane close blk_01j9
 ```
 
@@ -229,16 +231,37 @@ weft resize -b blk_01j9 --direction right --ratio 0.6
 ```bash
 weft session inspect dev --json
 weft session rename dev api-refactor
+weft session move api-refactor --index 1
 weft session undo-close
 ```
 
-### `weft window`
-管理会话内的窗口标签页（`new`、`ls`/`list`、`inspect`、`focus`、`move`、`rename`、`close`/`kill`）。
+### `weft tab` / `weft window`
+用 `weft tab` 或 `weft window` 管理标签页。可以传入 ID、名称或从 1 开始的序号。重命名时优先使用指定的标签页，其次是调用窗格所属的标签页，最后才是当前活动标签页。也可以写成 `weft rename tab`。
+
+移动标签页和会话时，`--index` 从 1 开始，旧版位置参数从 0 开始。用 `--to` 跨会话移动时保留目标会话的当前标签，加 `--focus` 可选中移入的标签页。旧参数 `--to-session` 默认选中移入的标签页。
 
 ```bash
-weft window new --name logs
+weft tab new logs --env MODE=dev
+weft tab rename logs "API logs"
+weft tab next
+weft tab previous
+weft tab move "API logs" --before editor
+weft tab move "API logs" --to ops --index 1 --focus
 weft window focus --next
-weft window rename win_02 tests
+```
+
+### `weft app`
+用 `weft app` 控制桌面应用窗口，用 `weft zoom` 放大单个窗格。有多个图形客户端时，用 `weft client ls` 查看完整 ID，通过 `-C` 或 `WEFT_CLIENT` 选择。客户端需要允许远程控制。`app restore` 还原最大化前的大小，`app fullscreen --off` 退出全屏。
+
+```bash
+weft app maximize
+weft app restore
+weft app fullscreen --on
+weft do client.window.fullscreen.toggle
+weft app minimize
+weft app new
+weft client ls
+weft -C Weft actions --json
 ```
 
 ### `weft block`
@@ -319,6 +342,9 @@ weft api session.list '{}'
 
 ```bash
 weft actions --json
+weft do client.tab.rename label=logs
+weft do pane.split.down
+weft do pane.focus.up
 ```
 
 ## 服务端、配对、配置与工具
@@ -382,12 +408,14 @@ weft keymap --mode repeat
 ```
 
 ### `weft hosts`
-管理常用远程主机快捷方式（`ls`/`list`、`add`、`remove`/`rm`）。
+管理常用远程主机快捷方式（`ls`/`list`、`add`、`edit`、`check`、`remove`/`rm`）。
 
 ```bash
 weft hosts ls
 weft hosts add prod ssh://ops@10.0.4.12
-weft hosts remove prod
+weft hosts edit prod --label staging
+weft hosts check staging
+weft hosts remove staging
 ```
 
 ### `weft whoami`
@@ -398,10 +426,11 @@ weft whoami --json
 ```
 
 ### `weft terminfo`
-查看或安装终端类型定义（`show`、`install`）。
+查看或安装终端类型定义（`status`、`show`、`setup`/`install`）。
 
 ```bash
-weft terminfo install
+weft terminfo status
+weft terminfo setup
 ```
 
 ### `weft completion`
@@ -415,6 +444,7 @@ weft completion zsh > "${fpath[1]}/_weft"
 显示、安装或移除内置的 AI 编程 Agent Skill 指南（`show`、`setup`、`remove`）。
 
 ```bash
+weft skill status
 weft skill setup
 ```
 

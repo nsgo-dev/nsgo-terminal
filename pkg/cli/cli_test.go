@@ -1244,7 +1244,15 @@ weft.action({
 		t.Fatalf("-S localbox whoami exit=%d stderr=%s", code, stderr.String())
 	}
 	stdout.Reset()
-	if code := app.Run(context.Background(), []string{"hosts", "remove", "localbox"}); code != ExitOK {
+	if code := app.Run(t.Context(), []string{"hosts", "edit", "localbox", "--label", "testbox", "--endpoint", "unix://" + srv.socketPath}); code != ExitOK {
+		t.Fatalf("hosts edit: %s", stderr.String())
+	}
+	stdout.Reset()
+	if code := app.Run(t.Context(), []string{"hosts", "check", "testbox", "--json"}); code != ExitOK || !strings.Contains(stdout.String(), "reachable") {
+		t.Fatalf("hosts check: %s %s", stderr.String(), stdout.String())
+	}
+	stdout.Reset()
+	if code := app.Run(context.Background(), []string{"hosts", "remove", "testbox"}); code != ExitOK {
 		t.Fatalf("hosts remove exit=%d stderr=%s", code, stderr.String())
 	}
 }
@@ -1277,6 +1285,10 @@ func TestCompletionSkillTerminfoAndServerHooks(t *testing.T) {
 	if code := app.Run(context.Background(), []string{"skill", "setup", "--json"}); code != ExitOK {
 		t.Fatalf("skill setup exit=%d stderr=%s", code, stderr.String())
 	}
+	stdout.Reset()
+	if code := app.Run(t.Context(), []string{"skill", "status", "--json"}); code != ExitOK || !strings.Contains(stdout.String(), "current") {
+		t.Fatalf("skill status: %s %s", stderr.String(), stdout.String())
+	}
 	skillPath := filepath.Join(app.Env("WEFT_SKILL_DIR"), "SKILL.md")
 	if _, err := os.Stat(skillPath); err != nil {
 		t.Fatalf("expected skill file at %s: %v", skillPath, err)
@@ -1289,6 +1301,12 @@ func TestCompletionSkillTerminfoAndServerHooks(t *testing.T) {
 		t.Fatalf("expected skill file to be removed")
 	}
 
+	for _, cmd := range []string{"skill", "terminfo"} {
+		stdout.Reset()
+		if code := app.Run(t.Context(), []string{cmd, "status", "--json"}); code != ExitOK || !json.Valid(stdout.Bytes()) {
+			t.Fatalf("%s status: %s %s", cmd, stderr.String(), stdout.String())
+		}
+	}
 	// terminfo show
 	stdout.Reset()
 	if code := app.Run(context.Background(), []string{"terminfo", "show", "--json"}); code != ExitOK || !strings.Contains(stdout.String(), "xterm-256color") {
@@ -1513,6 +1531,41 @@ func TestDialFuncOverNetPipe(t *testing.T) {
 	}
 }
 
+func TestLayoutCommandValidation(t *testing.T) {
+	app, _, stderr := newTestApp(t, newFakeWeftServer(t), nil)
+	for _, args := range [][]string{
+		{"tab", "move", "--index", "0"},
+		{"tab", "move", "--before", "2", "--index", "1"},
+		{"tab", "move", "--to", "first", "--to", "second"},
+		{"session", "move", "--after", "dev", "--before", "other"},
+		{"app", "fullscreen", "--on", "--off"},
+		{"app", "maximize", "unexpected"},
+		{"app", "close", "--toggle"},
+		{"tab", "next", "other"},
+	} {
+		stderr.Reset()
+		if code := app.Run(t.Context(), args); code != ExitUsage {
+			t.Errorf("%v exit=%d: %s", args, code, stderr.String())
+		}
+	}
+}
+
+func TestClientListIDs(t *testing.T) {
+	app, out, stderr := newTestApp(t, newFakeWeftServer(t), nil)
+	for _, short := range []bool{false, true} {
+		args := []string{"client", "ls", "-q"}
+		want := "client:aaaa1111-0000-0000-0000-000000000001"
+		if short {
+			args = append(args, "--short")
+			want = shortID(want)
+		}
+		out.Reset()
+		if code := app.Run(t.Context(), args); code != ExitOK || strings.TrimSpace(out.String()) != want {
+			t.Fatalf("%v returned %q: %s", args, out.String(), stderr.String())
+		}
+	}
+}
+
 func TestResourceSubcommands(t *testing.T) {
 	srv := newFakeWeftServer(t)
 	app, stdout, stderr := newTestApp(t, srv, nil)
@@ -1522,9 +1575,11 @@ func TestResourceSubcommands(t *testing.T) {
 		{"session", "rename", "dev", "dev2", "--json"},
 		{"session", "move", "dev2", "0", "--json"},
 		{"window", "ls", "--json"},
-		{"window", "new", "tests", "--json"},
+		{"window", "new", "tests", "-c", t.TempDir(), "--env", "VAR=a=b", "--focus", "--json"},
 		{"window", "inspect", "tests", "--json"},
 		{"window", "focus", "main", "--json"},
+		{"tab", "rename", "main", "code", "--json"},
+		{"rename", "tab", "code", "main", "--json"},
 		{"window", "rename", "main", "primary", "--json"},
 		{"window", "move", "primary", "0", "--json"},
 		{"window", "close", "tests", "--json"},

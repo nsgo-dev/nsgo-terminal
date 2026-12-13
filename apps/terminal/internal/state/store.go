@@ -518,7 +518,10 @@ func (s *Store) useBackend(b Backend, hostID string) {
 	}
 
 	if cb, ok := b.(*ClientBackend); ok {
-		cb.SetOnClientPerform(s.handleClientPerform)
+		isDesktop := s.cx.Env().Desktop()
+		cb.SetOnClientPerform(func(req client.ClientPerformRequest) (any, error) {
+			return s.handleClientPerform(req, isDesktop)
+		})
 	}
 	if rs, ok := b.(RemoteSyncer); ok {
 		ch, unsub := rs.SubscribeEvents()
@@ -528,7 +531,7 @@ func (s *Store) useBackend(b Backend, hostID string) {
 	}
 }
 
-func (s *Store) handleClientPerform(req client.ClientPerformRequest) (any, error) {
+func (s *Store) handleClientPerform(req client.ClientPerformRequest, isDesktop bool) (any, error) {
 	// Remote Control Guard: refuse incoming remote UI actions when disabled by user.
 	if !s.allowRemoteControl.Load() {
 		s.post(func() {
@@ -536,7 +539,41 @@ func (s *Store) handleClientPerform(req client.ClientPerformRequest) (any, error
 		})
 		return nil, fmt.Errorf("remote control is disabled on this client")
 	}
+	if strings.HasPrefix(req.Action, "client.window.") {
+		if !isDesktop {
+			return nil, fmt.Errorf("window actions need a desktop client")
+		}
+		supported := false
+		for _, spec := range protocol.DesktopWindowActions() {
+			if req.Action == spec.Name {
+				supported = true
+				break
+			}
+		}
+		if !supported {
+			return nil, fmt.Errorf("unsupported desktop action %q", req.Action)
+		}
+	}
 	switch req.Action {
+	case "client.actions.list":
+		actions := protocol.LayoutActions()
+		for _, name := range []string{
+			"client.tab.close_others", "client.tab.move", "client.tab.mute", "client.tab.unread", "client.tab.duplicate", "client.tab.color",
+			"session.new", "session.select", "session.next", "session.previous", "session.rename", "session.close", "session.undo_close",
+			"pane.split", "pane.focus", "pane.zoom", "pane.resize", "pane.balance", "pane.close", "pane.close_others", "pane.float", "pane.undo_close",
+			"client.palette.toggle", "client.sidebar.toggle", "client.settings", "client.notify", "client.url.open", "client.file.open",
+			"pane.find", "ui.sidebar.toggle", "ui.palette.toggle", "ui.settings.open", "ui.font.increase", "ui.font.decrease", "ui.font.reset",
+			"pane.copy", "pane.paste", "pane.select_all", "pane.copy_mode.enter", "pane.copy_mode.exit", "pane.new_floating", "pane.minimize_floating",
+			"client.find.open", "client.find.close", "client.find.next", "client.find.previous", "client.find.toggle", "client.quick_terminal.toggle",
+			"client.font.increase", "client.font.decrease", "client.font.reset", "client.pair_device", "client.config.reload",
+		} {
+			actions = append(actions, protocol.ActionSpec{Name: name})
+		}
+		if isDesktop {
+			actions = append(actions, protocol.ActionSpec{Name: "window.create"})
+			actions = append(actions, protocol.DesktopWindowActions()...)
+		}
+		return actions, nil
 	case "client.url.open":
 		u := strArg(req.Args, "url", "")
 		if u != "" {

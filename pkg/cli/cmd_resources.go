@@ -155,8 +155,87 @@ func (s *runState) cmdSessionRename(ctx context.Context, args []string) error {
 	return nil
 }
 
+// Named positions use one-based indexes. Legacy positional indexes remain zero-based.
+type movePosition struct {
+	kind, value string
+}
+
+func (s *runState) parseMove(args []string, window bool) (target string, pos movePosition, dest string, focus bool, err error) {
+	var count, destCount int
+	var flags []flagDef
+	for _, name := range []string{"before", "after", "index"} {
+		flags = append(flags, flagDef{name: name, kind: flagString, onString: func(v string) { count++; pos = movePosition{name, v} }})
+	}
+	if window {
+		for _, name := range []string{"to", "to-session"} {
+			flags = append(flags, flagDef{name: name, kind: flagString, onString: func(v string) { destCount++; dest = v; focus = name == "to-session" || focus }})
+		}
+		flags = append(flags, flagDef{name: "focus", kind: flagBool, onBool: func(v bool) { focus = v }})
+	}
+	parsed, err := s.parseCommandFlags(args, flags)
+	if err != nil || s.global.Help {
+		return
+	}
+	values := parsed.positionals
+	if count == 0 && dest == "" && len(values) > 0 {
+		pos = movePosition{"legacy", values[len(values)-1]}
+		values = values[:len(values)-1]
+	}
+	switch {
+	case destCount > 1 || (destCount == 1 && dest == ""):
+		err = errUsage("specify exactly one destination session")
+	case focus && dest == "":
+		err = errUsage("--focus requires a destination session")
+	case count > 1 || (count == 1 && pos.value == "") || (dest == "" && pos.kind == ""):
+		err = errUsage("specify one position with --index N, --before TARGET or --after TARGET")
+	case len(values) > 1 || parsed.hasDashDash:
+		err = errUsage("move accepts at most one target")
+	}
+	if len(values) == 1 {
+		target = values[0]
+	}
+	return
+}
+
+func (p movePosition) index(ids []string, moving string, match func(string) (string, error)) (int, error) {
+	switch p.kind {
+	case "":
+		return len(ids), nil
+	case "legacy", "index":
+		n, err := strconv.Atoi(p.value)
+		if err != nil || n < 0 || (p.kind == "index" && n == 0) {
+			return 0, errUsage("invalid index %q", p.value)
+		}
+		if p.kind == "index" {
+			n--
+		}
+		return n, nil
+	default:
+		anchor, err := match(p.value)
+		if err != nil {
+			return 0, err
+		}
+		if anchor == moving {
+			return 0, errUsage("cannot position a target relative to itself")
+		}
+		i := 0
+		for _, id := range ids {
+			if id == anchor {
+				if p.kind == "after" {
+					i++
+				}
+				return i, nil
+			}
+			if id != moving {
+				i++
+			}
+		}
+		return 0, fmt.Errorf("unknown position %q", p.value)
+	}
+}
+
 func (s *runState) cmdSessionMove(ctx context.Context, args []string) error {
-	parsed, err := s.parseCommandFlags(args, nil)
+	target, pos, _, _, err := s.parseMove(args, false)
 	if err != nil {
 		return err
 	}
@@ -164,21 +243,6 @@ func (s *runState) cmdSessionMove(ctx context.Context, args []string) error {
 		s.printCommandHelp("session", nil)
 		return nil
 	}
-	var target, idxStr string
-	switch len(parsed.positionals) {
-	case 1:
-		idxStr = parsed.positionals[0]
-	case 2:
-		target = parsed.positionals[0]
-		idxStr = parsed.positionals[1]
-	default:
-		return errUsage("session move requires [SESSION] INDEX")
-	}
-	index, err := strconv.Atoi(idxStr)
-	if err != nil || index < 0 {
-		return errUsage("invalid index %q", idxStr)
-	}
-
 	c, err := s.dial(ctx)
 	if err != nil {
 		return err
@@ -186,6 +250,18 @@ func (s *runState) cmdSessionMove(ctx context.Context, args []string) error {
 	defer c.Close()
 
 	sessID, err := s.resolveSessionID(ctx, c, target)
+	if err != nil {
+		return err
+	}
+	sessions, err := c.ListSessions(ctx)
+	if err != nil {
+		return err
+	}
+	ids := make([]string, len(sessions))
+	for i, sess := range sessions {
+		ids[i] = sess.SessionID
+	}
+	index, err := pos.index(ids, sessID, func(query string) (string, error) { return matchSessionSummary(sessions, query) })
 	if err != nil {
 		return err
 	}
@@ -244,8 +320,12 @@ func (s *runState) cmdWindow(ctx context.Context, args []string) error {
 		return s.cmdWindowList(ctx, rest)
 	case "inspect":
 		return s.cmdWindowInspect(ctx, rest)
-	case "focus":
+	case "focus", "goto":
 		return s.cmdWindowFocus(ctx, rest)
+	case "next":
+		return s.cmdWindowFocus(ctx, append([]string{"--next"}, rest...))
+	case "previous", "prev":
+		return s.cmdWindowFocus(ctx, append([]string{"--prev"}, rest...))
 	case "move":
 		return s.cmdWindowMove(ctx, rest)
 	case "rename":
@@ -260,11 +340,14 @@ func (s *runState) cmdWindow(ctx context.Context, args []string) error {
 func (s *runState) cmdWindowNew(ctx context.Context, args []string) error {
 	var params client.NewWindowParams
 	var noFocus bool
+	var env []string
 	parsed, err := s.parseCommandFlags(args, []flagDef{
 		{name: "label", kind: flagString, onString: func(v string) { params.Label = v }},
 		{name: "name", kind: flagString, onString: func(v string) { params.Label = v }},
 		{name: "dir", kind: flagString, onString: func(v string) { params.Dir = v }},
-		{name: "cwd", kind: flagString, onString: func(v string) { params.Dir = v }},
+		{name: "cwd", short: "c", kind: flagString, onString: func(v string) { params.Dir = v }},
+		{name: "focus", kind: flagBool, onBool: func(v bool) { noFocus = !v }},
+		{name: "env", kind: flagString, onString: func(v string) { env = append(env, v) }},
 		{name: "host", kind: flagString, onString: func(v string) { params.HostID = v }},
 		{name: "creator", kind: flagString, onString: func(v string) { params.Creator = v }},
 		{name: "no-focus", kind: flagBool, onBool: func(v bool) { noFocus = v }},
@@ -275,6 +358,16 @@ func (s *runState) cmdWindowNew(ctx context.Context, args []string) error {
 	if s.global.Help {
 		s.printCommandHelp("window", nil)
 		return nil
+	}
+	for _, pair := range env {
+		key, value, ok := strings.Cut(pair, "=")
+		if !ok || key == "" {
+			return errUsage("--env requires NAME=VALUE")
+		}
+		if params.Env == nil {
+			params.Env = make(map[string]string)
+		}
+		params.Env[key] = value
 	}
 	if noFocus {
 		f := false
@@ -447,6 +540,9 @@ func (s *runState) cmdWindowFocus(ctx context.Context, args []string) error {
 		return err
 	}
 
+	if nextFlag && prevFlag || (nextFlag || prevFlag) && len(parsed.positionals) != 0 {
+		return errUsage("choose one window or one direction")
+	}
 	var view *protocol.SessionView
 	if nextFlag {
 		view, err = c.FocusNextWindow(ctx, sessID)
@@ -477,10 +573,7 @@ func (s *runState) cmdWindowFocus(ctx context.Context, args []string) error {
 }
 
 func (s *runState) cmdWindowMove(ctx context.Context, args []string) error {
-	var toSession string
-	parsed, err := s.parseCommandFlags(args, []flagDef{
-		{name: "to-session", kind: flagString, onString: func(v string) { toSession = v }},
-	})
+	target, pos, dest, focus, err := s.parseMove(args, true)
 	if err != nil {
 		return err
 	}
@@ -488,62 +581,56 @@ func (s *runState) cmdWindowMove(ctx context.Context, args []string) error {
 		s.printCommandHelp("window", nil)
 		return nil
 	}
-
 	c, err := s.dial(ctx)
 	if err != nil {
 		return err
 	}
 	defer c.Close()
-
 	sessID, err := s.resolveSessionID(ctx, c, "")
 	if err != nil {
 		return err
 	}
-
-	if toSession != "" {
-		targetWin := ""
-		if len(parsed.positionals) > 1 {
-			return errUsage("window move --to-session accepts at most one WINDOW argument")
-		}
-		if len(parsed.positionals) == 1 {
-			targetWin = parsed.positionals[0]
-		}
-		_, win, err := s.resolveWindow(ctx, c, sessID, targetWin)
+	order, win, err := s.resolveWindow(ctx, c, sessID, target)
+	if err != nil {
+		return err
+	}
+	if dest != "" {
+		dst, err := s.resolveSessionID(ctx, c, dest)
 		if err != nil {
 			return err
 		}
-		dstSessID, err := s.resolveSessionID(ctx, c, toSession)
+		if dst == sessID {
+			return errUsage("destination is the current session")
+		}
+		order, err = c.ViewSession(ctx, dst)
 		if err != nil {
 			return err
 		}
-		view, err := c.TransferWindow(ctx, sessID, win.WindowID, dstSessID)
+	}
+	ids := make([]string, len(order.Windows))
+	for i, w := range order.Windows {
+		ids[i] = w.WindowID
+	}
+	index, err := pos.index(ids, win.WindowID, func(query string) (string, error) {
+		w, err := matchWindowInView(order, query)
+		if err != nil {
+			return "", err
+		}
+		return w.WindowID, nil
+	})
+	if err != nil {
+		return err
+	}
+	if dest != "" {
+		view, err := c.TransferWindowAt(ctx, sessID, win.WindowID, order.SessionID, index, focus)
 		if err != nil {
 			return err
 		}
 		if s.global.JSON {
 			return s.writeJSON(view)
 		}
-		fmt.Fprintf(s.stdout, "transferred %s -> %s\n", shortID(win.WindowID), shortID(dstSessID))
+		fmt.Fprintf(s.stdout, "transferred %s -> %s\n", shortID(win.WindowID), shortID(order.SessionID))
 		return nil
-	}
-
-	var targetWin, idxStr string
-	switch len(parsed.positionals) {
-	case 1:
-		idxStr = parsed.positionals[0]
-	case 2:
-		targetWin = parsed.positionals[0]
-		idxStr = parsed.positionals[1]
-	default:
-		return errUsage("window move requires [WINDOW] INDEX (or --to-session SESSION)")
-	}
-	index, err := strconv.Atoi(idxStr)
-	if err != nil || index < 0 {
-		return errUsage("invalid index %q", idxStr)
-	}
-	_, win, err := s.resolveWindow(ctx, c, sessID, targetWin)
-	if err != nil {
-		return err
 	}
 	view, err := c.MoveWindow(ctx, sessID, win.WindowID, index)
 	if err != nil {
@@ -1157,7 +1244,11 @@ func (s *runState) cmdClient(ctx context.Context, args []string) error {
 }
 
 func (s *runState) cmdClientList(ctx context.Context, args []string) error {
-	parsed, err := s.parseCommandFlags(args, nil)
+	var quiet, short bool
+	parsed, err := s.parseCommandFlags(args, []flagDef{
+		{name: "quiet", short: "q", kind: flagBool, onBool: func(v bool) { quiet = v }},
+		{name: "short", kind: flagBool, onBool: func(v bool) { short = v }},
+	})
 	if err != nil {
 		return err
 	}
@@ -1185,6 +1276,16 @@ func (s *runState) cmdClientList(ctx context.Context, args []string) error {
 	if s.global.JSON {
 		return s.writeJSON(clients)
 	}
+	if quiet {
+		for _, cl := range clients {
+			id := cl.ClientID
+			if short {
+				id = shortID(id)
+			}
+			fmt.Fprintln(s.stdout, id)
+		}
+		return nil
+	}
 	if len(clients) == 0 {
 		fmt.Fprintln(s.stdout, "No connected clients.")
 		return nil
@@ -1207,7 +1308,11 @@ func (s *runState) cmdClientList(ctx context.Context, args []string) error {
 		if !cl.ConnectedAt.IsZero() {
 			connected = cl.ConnectedAt.Format(time.RFC3339)
 		}
-		rows = append(rows, []string{shortID(cl.ClientID), name, kind, sess, connected})
+		id := cl.ClientID
+		if short {
+			id = shortID(id)
+		}
+		rows = append(rows, []string{id, name, kind, sess, connected})
 	}
 	return s.writeTable([]string{"ID", "LABEL", "KIND", "SESSION", "CONNECTED"}, rows)
 }

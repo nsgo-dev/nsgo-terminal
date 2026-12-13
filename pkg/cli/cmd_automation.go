@@ -619,15 +619,17 @@ func (s *runState) cmdActions(ctx context.Context, args []string) error {
 	}
 
 	byName := make(map[string]actionEntry)
-	for _, a := range builtinActions {
-		if s.global.Client != "" && a.Scope != "client" {
-			continue
-		}
-		byName[a.Name] = a
-	}
-
-	// Include Lua-defined custom actions from config (unless filtering exclusively to client actions).
 	if s.global.Client == "" {
+		for _, a := range builtinActions {
+			byName[a.Name] = a
+		}
+		for _, sp := range protocol.DesktopWindowActions() {
+			byName[sp.Name] = actionEntry{Name: sp.Name, Scope: "client", Description: sp.Description}
+		}
+		for _, sp := range protocol.LayoutActions() {
+			byName[sp.Name] = actionEntry{Name: sp.Name, Scope: "server", Description: sp.Description, Args: sp.Args}
+		}
+
 		cfgPath := configPath
 		if cfgPath == "" {
 			cfgPath = s.defaultConfigPath()
@@ -653,19 +655,12 @@ func (s *runState) cmdActions(ctx context.Context, args []string) error {
 			if clErr != nil {
 				return clErr
 			}
-			// Query client-side keymap/actions if server supports it.
-			if raw, err := c.ClientPerform(ctx, cl.ClientID, cl.SessionID, "client.actions.list", nil); err == nil && len(raw) > 0 {
-				var specs []protocol.ActionSpec
-				if json.Unmarshal(raw, &specs) == nil {
-					for _, sp := range specs {
-						byName[sp.Name] = actionEntry{
-							Name:        sp.Name,
-							Scope:       "client",
-							Description: sp.Description,
-							Args:        sp.Args,
-						}
-					}
-				}
+			specs, err := clientActions(ctx, c, cl)
+			if err != nil {
+				return err
+			}
+			for _, sp := range specs {
+				byName[sp.Name] = actionEntry{Name: sp.Name, Scope: "client", Description: sp.Description, Args: sp.Args}
 			}
 		} else {
 			if raw, err := c.RawCall(ctx, "actions.list", "", nil); err == nil && len(raw) > 0 {

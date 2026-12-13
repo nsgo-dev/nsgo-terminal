@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo/base/terminal"
+	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/weft-app/pkg/config"
 	"github.com/nsgo-dev/weft-app/pkg/layout"
 	"github.com/nsgo-dev/weft-app/pkg/protocol"
@@ -58,6 +59,7 @@ func (s *Store) Dispatch(action string, args map[string]any) {
 		}
 	}
 
+	action, args = protocol.DirectionalAction(action, args)
 	switch action {
 	// --- Sessions ---
 	case "session.new":
@@ -137,6 +139,10 @@ func (s *Store) Dispatch(action string, args map[string]any) {
 			s.SelectWindow(sess.SessionID, sess.Windows[idx].WindowID)
 		}
 
+	case "client.tab.move.backward":
+		s.moveActiveTab(-1)
+	case "client.tab.move.forward":
+		s.moveActiveTab(1)
 	case "client.tab.move":
 		delta := intArg(args, "delta", 0)
 		s.moveActiveTab(delta)
@@ -446,6 +452,20 @@ func (s *Store) Dispatch(action string, args map[string]any) {
 			s.MobileTab.Set("devices")
 		}
 
+	case "client.window.maximize":
+		desktop.SetMaximized(s.cx, true)
+	case "client.window.restore":
+		desktop.SetMaximized(s.cx, false)
+	case "client.window.maximize.toggle":
+		desktop.ToggleMaximize(s.cx)
+	case "client.window.minimize":
+		desktop.MinimizeWindow(s.cx)
+	case "client.window.fullscreen.toggle":
+		desktop.ToggleFullScreen(s.cx)
+	case "client.window.fullscreen.on", "client.window.fullscreen.off":
+		desktop.SetFullScreen(s.cx, action == "client.window.fullscreen.on")
+	case "client.window.close":
+		desktop.CloseWindow(s.cx)
 	case "client.window.new", "window.create":
 		if s.opts.OnNewWindow != nil {
 			s.opts.OnNewWindow()

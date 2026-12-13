@@ -495,6 +495,9 @@ func (s *runState) cmdDo(ctx context.Context, args []string) error {
 	if len(actionArgs) == 0 {
 		actionArgs = nil
 	}
+	if strings.HasPrefix(action, "client.window.") {
+		return s.performWindowAction(ctx, action, actionArgs)
+	}
 
 	c, err := s.dial(ctx)
 	if err != nil {
@@ -502,7 +505,29 @@ func (s *runState) cmdDo(ctx context.Context, args []string) error {
 	}
 	defer c.Close()
 
-	sessID, _ := s.resolveSessionID(ctx, c, "")
+	sessID, resolveErr := s.resolveSessionID(ctx, c, "")
+	isTabAction := strings.HasPrefix(action, "client.tab.") || strings.HasPrefix(action, "tab.") || action == "window.rename"
+	if resolveErr != nil && (s.global.Session != "" || s.global.Client == "" && (isTabAction || strings.HasPrefix(action, "pane."))) {
+		return resolveErr
+	}
+	switch action {
+	case "client.tab.rename", "tab.rename", "window.rename":
+		if actionArgs == nil {
+			actionArgs = make(map[string]any)
+		}
+		for _, arg := range parsed.positionals[1:] {
+			if label, ok := strings.CutPrefix(arg, "label="); ok {
+				actionArgs["label"] = label
+			}
+		}
+		if _, explicit := actionArgs["window_id"]; !explicit && (s.global.Window != "" || s.global.Block != "" || s.global.Client == "" && s.getenv("WEFT_BLOCK") != "") {
+			_, win, err := s.resolveWindow(ctx, c, sessID, "")
+			if err != nil {
+				return err
+			}
+			actionArgs["window_id"] = win.WindowID
+		}
+	}
 
 	var raw json.RawMessage
 	if s.global.Client != "" {

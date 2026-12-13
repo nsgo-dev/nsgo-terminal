@@ -102,8 +102,10 @@ func (s *runState) cmdPane(ctx context.Context, args []string) error {
 		return s.cmdSplit(ctx, rest)
 	case "close":
 		return s.cmdBlockClose(ctx, rest)
+	case "resize":
+		return s.cmdResize(ctx, rest)
 	default:
-		return errUsage("unknown pane subcommand %q (want: run, exec, list, capture, split, close)", sub)
+		return s.cmdBlock(ctx, append([]string{sub}, rest...))
 	}
 }
 

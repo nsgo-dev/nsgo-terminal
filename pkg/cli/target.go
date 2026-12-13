@@ -166,7 +166,8 @@ func (s *runState) resolveSessionID(ctx context.Context, c *client.Client, reque
 	if target == "" {
 		target = strings.TrimSpace(s.global.Session)
 	}
-	if target == "" {
+	// A transferred tab retains the shell's original WEFT_SESSION. Prefer the live block owner.
+	if target == "" && s.global.Block == "" && s.getenv("WEFT_BLOCK") == "" {
 		target = s.getenv("WEFT_SESSION")
 	}
 
@@ -185,14 +186,27 @@ func (s *runState) resolveSessionID(ctx context.Context, c *client.Client, reque
 		blockHint = s.getenv("WEFT_BLOCK")
 	}
 	if blockHint != "" {
+		var owner string
 		for _, sess := range sessions {
 			view, err := c.ViewSession(ctx, sess.SessionID)
 			if err != nil || view == nil {
 				continue
 			}
-			if _, ok := findBlockInSessionView(view, blockHint); ok {
-				return sess.SessionID, nil
+			if b, ok := findBlockInSessionView(view, blockHint); ok {
+				if b.Block.BlockID == blockHint {
+					return sess.SessionID, nil
+				}
+				if owner != "" {
+					return "", fmt.Errorf("ambiguous block %q, specify a session with -s", blockHint)
+				}
+				owner = sess.SessionID
 			}
+		}
+		if owner != "" {
+			return owner, nil
+		}
+		if hint := s.getenv("WEFT_SESSION"); hint != "" {
+			return matchSessionSummary(sessions, hint)
 		}
 	}
 
@@ -258,8 +272,7 @@ func matchSessionSummary(sessions []protocol.SessionSummary, query string) (stri
 	return "", fmt.Errorf("session %q not found", query)
 }
 
-// resolveWindow resolves a window inside sessionID by full ID, UUID suffix/prefix,
-// exact label, 1-based index, $WEFT_WINDOW, or the session's active window.
+// resolveWindow prefers an explicit window, then the calling block's owner, WEFT_WINDOW and finally the session's active window.
 func (s *runState) resolveWindow(ctx context.Context, c *client.Client, sessionID, requested string) (*protocol.SessionView, *protocol.WindowView, error) {
 	view, err := c.ViewSession(ctx, sessionID)
 	if err != nil {
@@ -270,7 +283,19 @@ func (s *runState) resolveWindow(ctx context.Context, c *client.Client, sessionI
 		target = strings.TrimSpace(s.global.Window)
 	}
 	if target == "" {
-		target = s.getenv("WEFT_WINDOW")
+		block := strings.TrimSpace(s.global.Block)
+		if block == "" && (s.global.Session == "" || sessionID == s.getenv("WEFT_SESSION")) {
+			block = s.getenv("WEFT_BLOCK")
+		}
+		if block != "" {
+			owner, ok := findBlockInSessionView(view, block)
+			if !ok {
+				return view, nil, fmt.Errorf("block %q not found or ambiguous in session %s", block, shortID(sessionID))
+			}
+			target = owner.WindowID
+		} else if s.global.Session == "" || sessionID == s.getenv("WEFT_SESSION") {
+			target = s.getenv("WEFT_WINDOW")
+		}
 	}
 
 	if target == "" {
