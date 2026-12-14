@@ -190,6 +190,8 @@ func (s *runState) parseMove(args []string, window bool) (target string, pos mov
 		err = errUsage("specify one position with --index N, --before TARGET or --after TARGET")
 	case len(values) > 1 || parsed.hasDashDash:
 		err = errUsage("move accepts at most one target")
+	case pos.kind == "legacy" || pos.kind == "index":
+		_, err = pos.parseIndex()
 	}
 	if len(values) == 1 {
 		target = values[0]
@@ -197,19 +199,23 @@ func (s *runState) parseMove(args []string, window bool) (target string, pos mov
 	return
 }
 
+func (p movePosition) parseIndex() (int, error) {
+	n, err := strconv.Atoi(p.value)
+	if err != nil || n < 0 || (p.kind == "index" && n == 0) {
+		return 0, errUsage("invalid index %q", p.value)
+	}
+	if p.kind == "index" {
+		n--
+	}
+	return n, nil
+}
+
 func (p movePosition) index(ids []string, moving string, match func(string) (string, error)) (int, error) {
 	switch p.kind {
 	case "":
 		return len(ids), nil
 	case "legacy", "index":
-		n, err := strconv.Atoi(p.value)
-		if err != nil || n < 0 || (p.kind == "index" && n == 0) {
-			return 0, errUsage("invalid index %q", p.value)
-		}
-		if p.kind == "index" {
-			n--
-		}
-		return n, nil
+		return p.parseIndex()
 	default:
 		anchor, err := match(p.value)
 		if err != nil {
@@ -528,6 +534,12 @@ func (s *runState) cmdWindowFocus(ctx context.Context, args []string) error {
 		s.printCommandHelp("window", nil)
 		return nil
 	}
+	if nextFlag && prevFlag || (nextFlag || prevFlag) && len(parsed.positionals) != 0 {
+		return errUsage("choose one window or one direction")
+	}
+	if !nextFlag && !prevFlag && len(parsed.positionals) > 1 {
+		return errUsage("window focus accepts at most one WINDOW argument")
+	}
 
 	c, err := s.dial(ctx)
 	if err != nil {
@@ -540,9 +552,6 @@ func (s *runState) cmdWindowFocus(ctx context.Context, args []string) error {
 		return err
 	}
 
-	if nextFlag && prevFlag || (nextFlag || prevFlag) && len(parsed.positionals) != 0 {
-		return errUsage("choose one window or one direction")
-	}
 	var view *protocol.SessionView
 	if nextFlag {
 		view, err = c.FocusNextWindow(ctx, sessID)
@@ -550,9 +559,6 @@ func (s *runState) cmdWindowFocus(ctx context.Context, args []string) error {
 		view, err = c.FocusPrevWindow(ctx, sessID)
 	} else {
 		target := ""
-		if len(parsed.positionals) > 1 {
-			return errUsage("window focus accepts at most one WINDOW argument")
-		}
 		if len(parsed.positionals) == 1 {
 			target = parsed.positionals[0]
 		}
