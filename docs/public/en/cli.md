@@ -63,6 +63,8 @@ weft pane run -b blk_01j9 -- git status -sb
 weft pane list --json
 weft pane capture blk_01j9 --lines 80
 weft pane split --split=right
+weft pane rename blk_01j9 logs
+weft pane zoom blk_01j9 --on
 weft pane close blk_01j9
 ```
 
@@ -229,16 +231,37 @@ Manage sessions (`new`, `ls`/`list`, `inspect`, `rename`, `move`, `kill`, `undo-
 ```bash
 weft session inspect dev --json
 weft session rename dev api-refactor
+weft session move api-refactor --index 1
 weft session undo-close
 ```
 
-### `weft window`
-Manage window tabs inside a session (`new`, `ls`/`list`, `inspect`, `focus`, `move`, `rename`, `close`/`kill`).
+### `weft tab` / `weft window`
+Use `weft tab` or `weft window` to manage tabs. Pass a tab ID, label or one-based position. When renaming, an explicit tab takes priority over the caller’s pane, then the active tab. `weft rename tab` is also accepted.
+
+For tab and session moves, `--index` starts at 1. Legacy positional indexes start at 0. Moving with `--to` keeps the destination’s current tab selected unless you pass `--focus`. The older `--to-session` selects the moved tab.
 
 ```bash
-weft window new --name logs
+weft tab new logs --env MODE=dev
+weft tab rename logs "API logs"
+weft tab next
+weft tab previous
+weft tab move "API logs" --before editor
+weft tab move "API logs" --to ops --index 1 --focus
 weft window focus --next
-weft window rename win_02 tests
+```
+
+### `weft app`
+Control a native desktop window. Use `weft zoom` to enlarge a single pane. With multiple GUI clients, choose the full client ID from `weft client ls` using `-C` or `WEFT_CLIENT`. The app must allow remote control. `app restore` reverses maximization. Use `app fullscreen --off` to leave full screen.
+
+```bash
+weft app maximize
+weft app restore
+weft app fullscreen --on
+weft do client.window.fullscreen.toggle
+weft app minimize
+weft app new
+weft client ls
+weft -C Weft actions --json
 ```
 
 ### `weft block`
@@ -319,6 +342,9 @@ List server, Lua config, block, and client (`-C`) actions with their description
 
 ```bash
 weft actions --json
+weft do client.tab.rename label=logs
+weft do pane.split.down
+weft do pane.focus.up
 ```
 
 ## Daemon, Pairing, Config & Utilities
@@ -382,12 +408,14 @@ weft keymap --mode repeat
 ```
 
 ### `weft hosts`
-Manage saved remote host shortcuts (`ls`/`list`, `add`, `remove`/`rm`).
+Manage saved remote host shortcuts (`ls`/`list`, `add`, `edit`, `check`, `remove`/`rm`).
 
 ```bash
 weft hosts ls
 weft hosts add prod ssh://ops@10.0.4.12
-weft hosts remove prod
+weft hosts edit prod --label staging
+weft hosts check staging
+weft hosts remove staging
 ```
 
 ### `weft whoami`
@@ -398,10 +426,11 @@ weft whoami --json
 ```
 
 ### `weft terminfo`
-Inspect or install the terminal info definition (`show`, `install`).
+Inspect or install the terminal info definition (`status`, `show`, `setup`/`install`).
 
 ```bash
-weft terminfo install
+weft terminfo status
+weft terminfo setup
 ```
 
 ### `weft completion`
@@ -412,10 +441,14 @@ weft completion zsh > "${fpath[1]}/_weft"
 ```
 
 ### `weft skill`
-Display, install, or remove the built-in AI coding agent guide (`show`, `setup`, `remove`).
+Detect agents and install the skill. Claude Code and Codex also get a `SessionStart` hook. Repeat `--agent` to select specific agents. Review and trust the command in Codex with `/hooks`.
 
 ```bash
-weft skill setup
+weft skill setup --dry-run
+weft skill setup --agent codex --agent claude
+weft skill status --json
+weft skill show
+weft skill remove --dry-run
 ```
 
 ### `weft version`

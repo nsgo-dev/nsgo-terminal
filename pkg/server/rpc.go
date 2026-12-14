@@ -139,7 +139,7 @@ func (s *Server) dispatchRPC(ctx context.Context, cc *clientConn, msg *protocol.
 	case client.MethodWindowMove, "session.move_window":
 		return s.rpcWindowMove(sessID, stringArg(params, "window_id"), intArg(params, "index"), cc)
 	case client.MethodWindowTransfer, "session.transfer_window":
-		return s.rpcWindowTransfer(sessID, stringArg(params, "window_id"), stringArg(params, "target_session_id"), cc)
+		return s.rpcWindowTransfer(sessID, stringArg(params, "window_id"), stringArg(params, "target_session_id"), params, cc)
 
 	// --- Split / Block / Layer ---
 	case client.MethodSplitNew, "session.new_split":
@@ -568,6 +568,7 @@ func (s *Server) rpcSessionMove(sessID string, index int, cc *clientConn) (*prot
 	s.touchSessionLocked(sess)
 	v := s.sessionViewLocked(sess)
 	s.mu.Unlock()
+	s.publishEvent(protocol.Event{Type: "session.updated", SessionID: sess.id, OriginClientID: clientIDOf(cc)})
 	return &v, nil
 }
 
@@ -881,6 +882,7 @@ func (s *Server) rpcWindowFocusStep(sessID string, delta int, cc *clientConn) (*
 	s.touchSessionLocked(sess)
 	v := s.sessionViewLocked(sess)
 	s.mu.Unlock()
+	s.publishEvent(protocol.Event{Type: "window.focused", SessionID: sess.id, WindowID: nextW.id, OriginClientID: clientIDOf(cc)})
 	return &v, nil
 }
 
@@ -900,10 +902,15 @@ func (s *Server) rpcWindowRename(sessID, winID, label string, cc *clientConn) (*
 	s.touchSessionLocked(sess)
 	wv := s.windowViewLocked(w)
 	s.mu.Unlock()
+	s.publishEvent(protocol.Event{Type: "window.updated", SessionID: sess.id, WindowID: w.id, OriginClientID: clientIDOf(cc)})
 	return &wv, nil
 }
 
 func (s *Server) rpcWindowMove(sessID, winID string, index int, cc *clientConn) (*protocol.SessionView, error) {
+	return s.moveWindow(sessID, winID, index, false, cc)
+}
+
+func (s *Server) moveWindow(sessID, winID string, index int, relative bool, cc *clientConn) (*protocol.SessionView, error) {
 	s.mu.Lock()
 	sess, err := s.resolveSessionLocked(sessID, cc)
 	if err != nil {
@@ -914,6 +921,9 @@ func (s *Server) rpcWindowMove(sessID, winID string, index int, cc *clientConn) 
 	if w == nil {
 		s.mu.Unlock()
 		return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, fmt.Sprintf("window %q not found", winID), nil)
+	}
+	if relative {
+		index += idx
 	}
 	sess.windows = append(sess.windows[:idx], sess.windows[idx+1:]...)
 	if index < 0 {
@@ -926,10 +936,11 @@ func (s *Server) rpcWindowMove(sessID, winID string, index int, cc *clientConn) 
 	s.touchSessionLocked(sess)
 	v := s.sessionViewLocked(sess)
 	s.mu.Unlock()
+	s.publishEvent(protocol.Event{Type: "window.updated", SessionID: sess.id, WindowID: w.id, OriginClientID: clientIDOf(cc)})
 	return &v, nil
 }
 
-func (s *Server) rpcWindowTransfer(sessID, winID, targetSessID string, cc *clientConn) (*protocol.SessionView, error) {
+func (s *Server) rpcWindowTransfer(sessID, winID, targetSessID string, params map[string]any, cc *clientConn) (*protocol.SessionView, error) {
 	s.mu.Lock()
 	src, err := s.resolveSessionLocked(sessID, cc)
 	if err != nil {
@@ -959,8 +970,14 @@ func (s *Server) rpcWindowTransfer(sessID, winID, targetSessID string, cc *clien
 			src.activeWindowID = ""
 		}
 	}
-	dst.windows = append(dst.windows, w)
-	dst.activeWindowID = w.id
+	index := len(dst.windows)
+	if _, ok := params["index"]; ok {
+		index = min(index, max(0, intArg(params, "index")))
+	}
+	dst.windows = slices.Insert(dst.windows, index, w)
+	if focus := boolPtrArg(params, "focus"); focus == nil || *focus || dst.activeWindowID == "" {
+		dst.activeWindowID = w.id
+	}
 	for _, l := range w.layout.AllLayers() {
 		if l.Tree == nil {
 			continue
@@ -978,6 +995,8 @@ func (s *Server) rpcWindowTransfer(sessID, winID, targetSessID string, cc *clien
 	s.touchSessionLocked(dst)
 	v := s.sessionViewLocked(dst)
 	s.mu.Unlock()
+	s.publishEvent(protocol.Event{Type: "window.updated", SessionID: src.id, WindowID: w.id, OriginClientID: clientIDOf(cc)})
+	s.publishEvent(protocol.Event{Type: "window.updated", SessionID: dst.id, WindowID: w.id, OriginClientID: clientIDOf(cc)})
 	return &v, nil
 }
 
@@ -2000,6 +2019,7 @@ func (s *Server) handleClientAction(ctx context.Context, cc *clientConn, sessID,
 		return map[string]any{"ok": true, "mode": cc.matcher.ActiveMode()}, nil
 	}
 
+	action, args = protocol.DirectionalAction(action, args)
 	switch action {
 	case "session.new", "session.create":
 		return s.rpcSessionCreate(args, cc)
@@ -2011,11 +2031,21 @@ func (s *Server) handleClientAction(ctx context.Context, cc *clientConn, sessID,
 		return s.rpcWindowClose(sessID, stringArg(args, "window_id"), cc)
 	case "tab.next", "client.tab.next":
 		return s.rpcWindowFocusStep(sessID, +1, cc)
-	case "tab.prev", "client.tab.prev":
+	case "tab.prev", "tab.previous", "client.tab.prev", "client.tab.previous":
 		return s.rpcWindowFocusStep(sessID, -1, cc)
+	case "tab.rename", "window.rename", "client.tab.rename":
+		label, ok := args["label"].(string)
+		if !ok {
+			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidArgument, "tab rename requires a string label", nil)
+		}
+		return s.rpcWindowRename(sessID, stringArg(args, "window_id"), label, cc)
+	case "client.tab.move.backward":
+		return s.moveWindow(sessID, "", -1, true, cc)
+	case "client.tab.move.forward":
+		return s.moveWindow(sessID, "", 1, true, cc)
 	case "tab.move", "window.move", "client.tab.move":
 		return s.rpcWindowMove(sessID, stringArg(args, "window_id"), intArg(args, "index"), cc)
-	case "tab.select", "client.tab.select":
+	case "tab.select", "client.tab.select", "client.tab.goto":
 		idx := intArg(args, "index")
 		s.mu.RLock()
 		sess, err := s.resolveSessionLocked(sessID, cc)
@@ -2080,6 +2110,10 @@ func (s *Server) handleClientAction(ctx context.Context, cc *clientConn, sessID,
 		return s.invokeBlockMethod(ctx, cc, sessID, stringArg(args, "block_id"), "weft.terminal.clear", args)
 	case "pane.reset", "weft.terminal.reset":
 		return s.invokeBlockMethod(ctx, cc, sessID, stringArg(args, "block_id"), "weft.terminal.reset", args)
+	case "pane.focus_next":
+		return s.rpcFocusPaneStep(sessID, +1, cc)
+	case "pane.focus_previous":
+		return s.rpcFocusPaneStep(sessID, -1, cc)
 	case "pane.focus":
 		dir := strings.ToLower(stringArg(args, "direction"))
 		switch dir {
@@ -2256,6 +2290,7 @@ func (s *Server) rpcActionsList() []protocol.ActionSpec {
 		{Name: "pane.balance", Description: "Balance split ratios evenly"},
 		{Name: "pane.undo_close", Description: "Restore the most recently closed pane or window"},
 	}
+	actions = append(actions, protocol.LayoutActions()...)
 	if snap := s.cfgMgr.Snapshot(); snap != nil {
 		for _, a := range snap.Actions {
 			actions = append(actions, protocol.ActionSpec{

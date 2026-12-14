@@ -867,6 +867,13 @@ func (c *Client) TransferWindow(ctx context.Context, sessionID, windowID, target
 	})
 }
 
+// TransferWindowAt places the tab and selects it if requested in one server operation.
+func (c *Client) TransferWindowAt(ctx context.Context, sessionID, windowID, targetSessionID string, index int, focus bool) (*protocol.SessionView, error) {
+	return callInto[protocol.SessionView](c, ctx, MethodWindowTransfer, sessionID, map[string]any{
+		"window_id": windowID, "target_session_id": targetSessionID, "index": index, "focus": focus,
+	})
+}
+
 // --- Split, Pane, Block & Layer RPCs ---
 
 func (c *Client) NewSplit(ctx context.Context, sessionID string, params NewSplitParams) (*protocol.BlockView, error) {

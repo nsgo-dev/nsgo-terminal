@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nsgo-dev/weft-app/pkg/client"
@@ -702,7 +703,7 @@ func (s *runState) cmdKeymap(_ context.Context, args []string) error {
 
 // --- weft hosts ---
 
-func (s *runState) cmdHosts(_ context.Context, args []string) error {
+func (s *runState) cmdHosts(ctx context.Context, args []string) error {
 	sub, rest, err := s.extractLeadingCommand(args)
 	if err != nil {
 		return err
@@ -717,10 +718,14 @@ func (s *runState) cmdHosts(_ context.Context, args []string) error {
 		return s.cmdHostsList(rest)
 	case "add":
 		return s.cmdHostsAdd(rest)
+	case "edit":
+		return s.cmdHostsEdit(rest)
+	case "check":
+		return s.cmdHostsCheck(ctx, rest)
 	case "remove", "rm":
 		return s.cmdHostsRemove(rest)
 	default:
-		return errUsage("unknown hosts subcommand %q (expected ls, add, remove)", sub)
+		return errUsage("unknown hosts subcommand %q (expected ls, add, edit, check, remove)", sub)
 	}
 }
 
@@ -819,6 +824,134 @@ func (s *runState) cmdHostsAdd(args []string) error {
 	}
 	fmt.Fprintf(s.stdout, "saved host %s (%s)\n", saved.Label, saved.Address)
 	return nil
+}
+
+func (s *runState) cmdHostsEdit(args []string) error {
+	var labels, endpoints []string
+	parsed, err := s.parseCommandFlags(args, []flagDef{
+		{name: "label", kind: flagString, onString: func(v string) { labels = append(labels, v) }},
+		{name: "endpoint", kind: flagString, onString: func(v string) { endpoints = append(endpoints, v) }},
+	})
+	if err != nil {
+		return err
+	}
+	if s.global.Help {
+		s.printCommandHelp("hosts", nil)
+		return nil
+	}
+	if len(parsed.positionals) != 1 || len(labels) > 1 || len(endpoints) > 1 || len(labels)+len(endpoints) == 0 {
+		return errUsage("hosts edit LABEL [--label NEW] [--endpoint ADDRESS] accepts one endpoint per host")
+	}
+	hosts, err := s.loadHosts()
+	if err != nil {
+		return err
+	}
+	var match *hostEntry
+	for i, h := range hosts {
+		if strings.EqualFold(h.Label, parsed.positionals[0]) {
+			if match != nil {
+				return fmt.Errorf("ambiguous host %q", h.Label)
+			}
+			match = &hosts[i]
+		}
+	}
+	if match == nil {
+		return fmt.Errorf("unknown host %q", parsed.positionals[0])
+	}
+	if len(labels) > 0 {
+		label := labels[0]
+		if label == "" || strings.ContainsAny(label, " \t\n\r") || strings.HasPrefix(label, "#") {
+			return errUsage("invalid host label %q", label)
+		}
+		for i, h := range hosts {
+			if &hosts[i] != match && strings.EqualFold(h.Label, label) {
+				return fmt.Errorf("host %q already exists", label)
+			}
+		}
+		match.Label = label
+	}
+	if len(endpoints) > 0 {
+		address := endpoints[0]
+		addr, err := client.ParseAddress(address)
+		if err != nil || strings.ContainsAny(address, " \n\r\t") {
+			return errUsage("invalid host endpoint")
+		}
+		match.Address, match.Scheme = address, string(addr.Scheme)
+	}
+	if err := s.saveHosts(hosts); err != nil {
+		return err
+	}
+	if s.global.JSON {
+		return s.writeJSON(match)
+	}
+	fmt.Fprintf(s.stdout, "updated host %s\n", match.Label)
+	return nil
+}
+
+func (s *runState) cmdHostsCheck(ctx context.Context, args []string) error {
+	parsed, err := s.parseCommandFlags(args, nil)
+	if err != nil {
+		return err
+	}
+	if s.global.Help {
+		s.printCommandHelp("hosts", nil)
+		return nil
+	}
+	hosts, err := s.loadHosts()
+	if err != nil {
+		return err
+	}
+	if len(parsed.positionals) > 0 {
+		var selected []hostEntry
+		for _, label := range parsed.positionals {
+			found := false
+			for _, h := range hosts {
+				if strings.EqualFold(h.Label, label) {
+					selected = append(selected, h)
+					found = true
+					break
+				}
+			}
+			if !found {
+				return fmt.Errorf("unknown host %q", label)
+			}
+		}
+		hosts = selected
+	}
+	type result struct {
+		Label  string `json:"label"`
+		Status string `json:"status"`
+	}
+	results := make([]result, len(hosts))
+	var wg sync.WaitGroup
+	for i, h := range hosts {
+		wg.Go(func() {
+			// Never broadcast credentials from the current session to all saved hosts.
+			opts := client.DialOptions{Timeout: s.global.Timeout, ClientInfo: protocol.ClientInfo{Name: "weft-cli", Kind: "cli"}}
+			if len(parsed.positionals) == 1 {
+				opts.Token = s.token()
+			}
+			checkCtx, cancel := context.WithTimeout(ctx, s.global.Timeout)
+			defer cancel()
+			status := "unreachable"
+			if c, err := client.Dial(checkCtx, h.Address, opts); err == nil {
+				defer c.Close()
+				if _, err := c.WhoAmI(checkCtx); err == nil {
+					status = "reachable"
+				}
+			}
+			results[i] = result{h.Label, status}
+		})
+	}
+	wg.Wait()
+	if s.global.JSON {
+		return s.writeJSON(results)
+	}
+	var rows [][]string
+	for _, r := range results {
+		rows = append(rows, []string{r.Label, r.Status})
+	}
+	return s.writeTable([]string{"LABEL", "STATUS"}, rows)
 }
 
 func (s *runState) cmdHostsRemove(args []string) error {
@@ -1021,7 +1154,14 @@ func (s *runState) cmdTerminfo(ctx context.Context, args []string) error {
 		fmt.Fprintf(s.stdout, "TERM=xterm-256color\n%s", weftTerminfoSource)
 		return nil
 
-	case "install":
+	case "status":
+		available := runtime.GOOS == "windows" || exec.CommandContext(ctx, "infocmp", "xterm-256color").Run() == nil
+		if s.global.JSON {
+			return s.writeJSON(map[string]any{"term": "xterm-256color", "available": available})
+		}
+		fmt.Fprintf(s.stdout, "xterm-256color available: %t\n", available)
+		return nil
+	case "install", "setup":
 		if runtime.GOOS == "windows" {
 			if s.global.JSON {
 				return s.writeJSON(map[string]any{"term": "xterm-256color", "installed": true, "note": "windows uses native VT sequences"})
@@ -1056,7 +1196,7 @@ func (s *runState) cmdTerminfo(ctx context.Context, args []string) error {
 		return nil
 
 	default:
-		return errUsage("unknown terminfo subcommand %q (expected show, install)", sub)
+		return errUsage("unknown terminfo subcommand %q (expected status, show, setup, install)", sub)
 	}
 }
 
@@ -1068,7 +1208,7 @@ var topLevelCommands = []string{
 	"do", "send", "send-key", "capture", "ports", "process", "ps", "queue", "close",
 	"kill", "open", "cp", "forward", "fwd",
 	"focus", "zoom", "move", "swap", "resize",
-	"session", "window", "block", "client",
+	"session", "window", "tab", "app", "rename", "block", "client",
 	"events", "wait", "status", "agent", "api", "actions",
 	"server", "pair", "config", "keymap", "hosts", "whoami", "terminfo", "completion", "skill", "version", "help",
 }
@@ -1122,9 +1262,13 @@ _weft_completions() {
     fi
 
     local cmd="${COMP_WORDS[1]}"
+    if [[ ${cmd} == skill && ${prev} == --agent ]]; then
+        COMPREPLY=( $(compgen -W "claude codex opencode pi" -- "${cur}") )
+        return 0
+    fi
     case "${cmd}" in
         pane)
-            COMPREPLY=( $(compgen -W "run exec ls list capture split close ${global_flags}" -- "${cur}") )
+            COMPREPLY=( $(compgen -W "run exec ls list capture split close new inspect focus types send send-key zoom move swap stream call rename resize ${global_flags}" -- "${cur}") )
             ;;
         recipe)
             COMPREPLY=( $(compgen -W "list ls save open apply delete rm ${global_flags}" -- "${cur}") )
@@ -1135,8 +1279,14 @@ _weft_completions() {
         session)
             COMPREPLY=( $(compgen -W "new ls list inspect rename move kill undo-close ${global_flags}" -- "${cur}") )
             ;;
-        window)
-            COMPREPLY=( $(compgen -W "new ls list inspect focus move rename close ${global_flags}" -- "${cur}") )
+        app)
+            COMPREPLY=( $(compgen -W "new close maximize minimize restore fullscreen ${global_flags}" -- "${cur}") )
+            ;;
+        rename)
+            COMPREPLY=( $(compgen -W "tab window pane block session client ${global_flags}" -- "${cur}") )
+            ;;
+        window|tab)
+            COMPREPLY=( $(compgen -W "new ls list inspect focus goto next previous prev move rename close ${global_flags}" -- "${cur}") )
             ;;
         block)
             COMPREPLY=( $(compgen -W "new ls list inspect focus types send send-key capture zoom move swap stream call rename close ${global_flags}" -- "${cur}") )
@@ -1160,16 +1310,16 @@ _weft_completions() {
             COMPREPLY=( $(compgen -W "init get check validate doctor reload path ${global_flags}" -- "${cur}") )
             ;;
         hosts)
-            COMPREPLY=( $(compgen -W "ls list add remove ${global_flags}" -- "${cur}") )
+            COMPREPLY=( $(compgen -W "ls list add edit check remove ${global_flags}" -- "${cur}") )
             ;;
         terminfo)
-            COMPREPLY=( $(compgen -W "show install ${global_flags}" -- "${cur}") )
+            COMPREPLY=( $(compgen -W "status show setup install ${global_flags}" -- "${cur}") )
             ;;
         completion)
             COMPREPLY=( $(compgen -W "bash zsh fish" -- "${cur}") )
             ;;
         skill)
-            COMPREPLY=( $(compgen -W "show setup remove ${global_flags}" -- "${cur}") )
+            COMPREPLY=( $(compgen -W "status show setup remove --agent --project --dry-run --force --session-naming --dir ${global_flags}" -- "${cur}") )
             ;;
         *)
             COMPREPLY=( $(compgen -W "${global_flags}" -- "${cur}") )
@@ -1214,7 +1364,10 @@ _weft() {
         'swap:Swap two blocks'
         'resize:Resize a pane'
         'session:Manage sessions'
-        'window:Manage windows'
+        'window:Manage tabs'
+        'tab:Manage tabs'
+        'app:Control the native desktop window'
+        'rename:Rename a resource'
         'block:Manage blocks'
         'client:Manage connected clients'
         'events:Stream live server events'
@@ -1259,11 +1412,13 @@ _weft() {
             ;;
         args)
             case $words[1] in
-                pane) _values 'subcommand' run exec ls list capture split close ;;
+                pane) _values 'subcommand' run exec ls list capture split close new inspect focus types send send-key zoom move swap stream call rename resize ;;
                 recipe) _values 'subcommand' list ls save open apply delete rm ;;
                 import) _values 'source' ghostty kitty alacritty ;;
                 session) _values 'subcommand' new ls list inspect rename move kill undo-close ;;
-                window) _values 'subcommand' new ls list inspect focus move rename close ;;
+                app) _values 'subcommand' new close maximize minimize restore fullscreen ;;
+                rename) _values 'subcommand' tab window pane block session client ;;
+                window|tab) _values 'subcommand' new ls list inspect focus goto next previous prev move rename close ;;
                 block) _values 'subcommand' new ls list inspect focus types send send-key capture zoom move swap stream call rename close ;;
                 client) _values 'subcommand' ls list inspect rename ;;
                 api) _values 'subcommand' list ls describe call ;;
@@ -1271,10 +1426,10 @@ _weft() {
                 pair) _values 'subcommand' open status confirm reject close ls list remove rm ;;
                 agent) _values 'subcommand' list ls status hooks message msg inbox ;;
                 config) _values 'subcommand' init get check validate doctor reload path ;;
-                hosts) _values 'subcommand' ls list add remove ;;
-                terminfo) _values 'subcommand' show install ;;
+                hosts) _values 'subcommand' ls list add edit check remove ;;
+                terminfo) _values 'subcommand' status show setup install ;;
                 completion) _values 'shell' bash zsh fish ;;
-                skill) _values 'subcommand' show setup remove ;;
+                skill) _arguments '--agent[Select agent]:agent:(claude codex opencode pi)' '--project[Use project scope]' '--dry-run[Preview changes]' '--force[Replace conflicting skill]' '--session-naming[Enable session naming]' '--dir[Skill directory]:directory:_files -/' '1:command:(status show setup remove)' ;;
             esac
             ;;
     esac
@@ -1305,11 +1460,13 @@ func generateFishCompletion() string {
 		fmt.Fprintf(&b, "complete -c weft -n '__fish_use_subcommand' -a '%s'\n", cmd)
 	}
 	subMap := map[string][]string{
-		"pane":       {"run", "exec", "ls", "list", "capture", "split", "close"},
+		"pane":       {"run", "exec", "ls", "list", "capture", "split", "close", "new", "inspect", "focus", "types", "send", "send-key", "zoom", "move", "swap", "stream", "call", "rename", "resize"},
 		"recipe":     {"list", "ls", "save", "open", "apply", "delete", "rm"},
 		"import":     {"ghostty", "kitty", "alacritty"},
 		"session":    {"new", "ls", "list", "inspect", "rename", "move", "kill", "undo-close"},
-		"window":     {"new", "ls", "list", "inspect", "focus", "move", "rename", "close"},
+		"app":        {"new", "close", "maximize", "minimize", "restore", "fullscreen"},
+		"rename":     {"tab", "window", "pane", "block", "session", "client"},
+		"window":     {"new", "ls", "list", "inspect", "focus", "goto", "next", "previous", "prev", "move", "rename", "close"},
 		"block":      {"new", "ls", "list", "inspect", "focus", "types", "send", "send-key", "capture", "zoom", "move", "swap", "stream", "call", "rename", "close"},
 		"client":     {"ls", "list", "inspect", "rename"},
 		"api":        {"list", "ls", "describe", "call"},
@@ -1317,11 +1474,16 @@ func generateFishCompletion() string {
 		"pair":       {"open", "status", "confirm", "reject", "close", "ls", "list", "remove", "rm"},
 		"agent":      {"list", "ls", "status", "hooks", "message", "msg", "inbox"},
 		"config":     {"init", "get", "check", "validate", "doctor", "reload", "path"},
-		"hosts":      {"ls", "list", "add", "remove"},
-		"terminfo":   {"show", "install"},
+		"hosts":      {"ls", "list", "add", "edit", "check", "remove"},
+		"terminfo":   {"status", "show", "setup", "install"},
 		"completion": {"bash", "zsh", "fish"},
-		"skill":      {"show", "setup", "remove"},
+		"skill":      {"status", "show", "setup", "remove"},
 	}
+	b.WriteString("complete -c weft -n '__fish_seen_subcommand_from skill' -l agent -r -a 'claude codex opencode pi'\n")
+	for _, flag := range []string{"project", "dry-run", "force", "session-naming", "dir"} {
+		fmt.Fprintf(&b, "complete -c weft -n '__fish_seen_subcommand_from skill' -l %s\n", flag)
+	}
+	subMap["tab"] = subMap["window"]
 	keys := make([]string, 0, len(subMap))
 	for k := range subMap {
 		keys = append(keys, k)
@@ -1345,7 +1507,7 @@ Use the ` + "`weft`" + ` CLI to manage persistent Weft sessions, tabs (windows),
 
 1. Always pass ` + "`--json`" + ` when parsing output programmatically.
 2. Start by inspecting context with ` + "`weft whoami --json`" + ` and listing workspaces with ` + "`weft ls --json`" + `.
-3. Target resources explicitly via ` + "`-s/--session`" + `, ` + "`-w/--window`" + `, ` + "`-b/--block`" + `, or ` + "`-C/--client`" + `. Inside a Weft PTY, ` + "`$WEFT_BLOCK`" + ` is automatically used as the default target.
+3. Target resources explicitly via ` + "`-s/--session`" + `, ` + "`-w/--window`" + `, ` + "`-b/--block`" + `, or ` + "`-C/--client`" + `. Inside a Weft PTY, ` + "`$WEFT_BLOCK`" + ` is automatically used as the default target. In a shared background process, inherited IDs and weft whoami can describe another pane. Confirm the target with weft session inspect SESSION --json and pass explicit session and block IDs. Ask when multiple targets match.
 4. Prefer ` + "`weft run --wait --json -- <cmd>`" + ` for non-interactive commands so you get deterministic exit status.
 5. For interactive tools (servers, REPLs, TUI debuggers), launch in a split or window and inspect with ` + "`weft capture`" + `, ` + "`weft send`" + `, and ` + "`weft send-key`" + `.
 
@@ -1356,6 +1518,8 @@ Use the ` + "`weft`" + ` CLI to manage persistent Weft sessions, tabs (windows),
 - ` + "`weft ls --json`" + ` — list sessions
 - ` + "`weft session inspect [SESSION] --json`" + ` — full window/layer/block tree
 - ` + "`weft window new [NAME] -- <cmd>`" + ` — open a new tab
+- ` + "`weft tab rename [TAB] LABEL`" + ` — rename a tab (also weft window rename)
+- ` + "`weft [-C CLIENT] app maximize|restore|fullscreen`" + ` — control a desktop window, separate from pane zoom
 - ` + "`weft split --split=right|left|above|below [-b BLOCK] [--dir DIR] -- <cmd>`" + ` — split a pane
 - ` + "`weft block ls --json`" + ` / ` + "`weft block inspect [BLOCK] --json`" + ` — list or inspect panes
 
@@ -1416,102 +1580,13 @@ If the command fails, the installed Weft version predates the guide. Start with
 ` + "`weft whoami --json`" + `, then use ` + "`weft --help`" + ` and ` + "`weft COMMAND --help`" + `.
 `
 
-func (s *runState) defaultSkillDir() string {
-	if env := s.getenv("WEFT_SKILL_DIR"); env != "" {
-		return env
-	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		return filepath.Join(home, ".agents", "skills", "weft")
-	}
-	return filepath.Join(".agents", "skills", "weft")
-}
-
-func (s *runState) cmdSkill(_ context.Context, args []string) error {
-	sub, rest, err := s.extractLeadingCommand(args)
-	if err != nil {
-		return err
-	}
-	if sub == "" || s.global.Help {
-		s.printCommandHelp("skill", nil)
-		return nil
-	}
-
-	var dirOverride string
-	parsed, err := s.parseCommandFlags(rest, []flagDef{
-		{name: "dir", kind: flagString, onString: func(v string) { dirOverride = v }},
-	})
-	if err != nil {
-		return err
-	}
-	if s.global.Help {
-		s.printCommandHelp("skill", nil)
-		return nil
-	}
-	if len(parsed.positionals) > 0 {
-		return errUsage("skill %s takes no positional arguments", sub)
-	}
-
-	switch sub {
-	case "show":
-		if s.global.JSON {
-			return s.writeJSON(map[string]any{"guide": weftAgentSkillGuide})
-		}
-		fmt.Fprint(s.stdout, weftAgentSkillGuide)
-		return nil
-
-	case "setup":
-		dir := dirOverride
-		if dir == "" {
-			dir = s.defaultSkillDir()
-		}
-		skillFile := filepath.Join(dir, "SKILL.md")
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return fmt.Errorf("create skill directory %q: %w", dir, err)
-		}
-		if err := os.WriteFile(skillFile, []byte(weftSkillStub), 0o644); err != nil {
-			return fmt.Errorf("write skill file %q: %w", skillFile, err)
-		}
-		if s.global.JSON {
-			return s.writeJSON(map[string]any{"installed": true, "path": skillFile})
-		}
-		fmt.Fprintf(s.stdout, "installed Weft skill stub at %s\n", skillFile)
-		return nil
-
-	case "remove", "rm":
-		dir := dirOverride
-		if dir == "" {
-			dir = s.defaultSkillDir()
-		}
-		skillFile := filepath.Join(dir, "SKILL.md")
-		existed := true
-		if err := os.Remove(skillFile); err != nil {
-			if os.IsNotExist(err) {
-				existed = false
-			} else {
-				return fmt.Errorf("remove skill file %q: %w", skillFile, err)
-			}
-		}
-		// Remove directory if empty.
-		_ = os.Remove(dir)
-		if s.global.JSON {
-			return s.writeJSON(map[string]any{"removed": existed, "path": skillFile})
-		}
-		if existed {
-			fmt.Fprintf(s.stdout, "removed Weft skill stub at %s\n", skillFile)
-		} else {
-			fmt.Fprintf(s.stdout, "no Weft skill stub found at %s\n", skillFile)
-		}
-		return nil
-
-	default:
-		return errUsage("unknown skill subcommand %q (expected show, setup, remove)", sub)
-	}
-}
-
 func (s *runState) cmdInternal(_ context.Context, args []string) error {
 	sub, rest, err := s.extractLeadingCommand(args)
 	if err != nil {
 		return err
+	}
+	if sub == "session-start" {
+		return s.cmdSessionStart(rest)
 	}
 	if _, err := s.parseCommandFlags(rest, nil); err != nil {
 		return err

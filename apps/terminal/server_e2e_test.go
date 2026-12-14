@@ -3,9 +3,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +19,7 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 	"github.com/nsgo-dev/weft-app/apps/terminal/internal/app"
 	"github.com/nsgo-dev/weft-app/apps/terminal/internal/state"
+	weftcli "github.com/nsgo-dev/weft-app/pkg/cli"
 	"github.com/nsgo-dev/weft-app/pkg/client"
 	"github.com/nsgo-dev/weft-app/pkg/protocol"
 	"github.com/nsgo-dev/weft-app/pkg/server"
@@ -306,6 +310,38 @@ func TestMultiClientLiveSyncAndOnClientPerformE2E(t *testing.T) {
 		return len(store.Sessions) == 1 && len(store.Sessions[0].Windows) == 2 && store.Sessions[0].Windows[1].Label == "FromCLI"
 	})
 
+	run := func(env map[string]string, args ...string) string {
+		t.Helper()
+		var out, errs bytes.Buffer
+		cmd := weftcli.App{Stdout: &out, Stderr: &errs, Env: func(k string) string { return env[k] }}
+		if code := cmd.Run(ctx, append([]string{"--socket", sock, "--no-autostart", "--json"}, args...)); code != 0 {
+			t.Fatalf("weft %v: %s", args, errs.String())
+		}
+		return out.String()
+	}
+	first, second := store.Sessions[0].Windows[0], store.Sessions[0].Windows[1]
+	run(map[string]string{"WEFT_BLOCK": first.Layout.FocusedBlockID}, "tab", "rename", "First tab")
+	a.WaitUntil(3*time.Second, func() bool { return first.Label == "First tab" && second.Label == "FromCLI" })
+	run(nil, "-b", first.Layout.FocusedBlockID, "do", "client.tab.rename", "label=123")
+	a.WaitUntil(3*time.Second, func() bool { return first.Label == "123" && second.Label == "FromCLI" })
+	run(nil, "-w", first.WindowID, "tab", "rename", "First tab")
+	a.WaitUntil(3*time.Second, func() bool { return first.Label == "First tab" })
+	run(nil, "do", "client.tab.rename", "window_id="+second.WindowID, "label=Build")
+	a.WaitUntil(3*time.Second, func() bool { return second.Label == "Build" })
+	run(nil, "tab", "previous")
+	a.WaitUntil(3*time.Second, func() bool { return store.ActiveWindow().WindowID == first.WindowID })
+	run(nil, "tab", "next")
+	a.WaitUntil(3*time.Second, func() bool { return store.ActiveWindow().WindowID == second.WindowID })
+
+	run(nil, "tab", "move", "Build", "--before", "First tab")
+	a.WaitUntil(3*time.Second, func() bool { return store.Sessions[0].Windows[0] == second })
+	run(nil, "window", "move", "Build", "--after", "First tab")
+	a.WaitUntil(3*time.Second, func() bool { return store.Sessions[0].Windows[1] == second })
+	run(nil, "tab", "move", "Build", "--index", "1")
+	a.WaitUntil(3*time.Second, func() bool { return store.Sessions[0].Windows[0] == second })
+	run(nil, "do", "client.tab.move.forward")
+	a.WaitUntil(3*time.Second, func() bool { return store.Sessions[0].Windows[1] == second })
+
 	// Locate GUI client ID and invoke ClientPerform("client.notify") from CLI -> GUI handles immediately.
 	clients, err := cli.ListClients(ctx)
 	if err != nil {
@@ -321,12 +357,73 @@ func TestMultiClientLiveSyncAndOnClientPerformE2E(t *testing.T) {
 	if guiClientID == "" {
 		t.Fatalf("expected connected gui client, got %+v", clients)
 	}
+	extra, err := client.Dial(ctx, "unix://"+sock, client.DialOptions{ClientInfo: protocol.ClientInfo{Kind: "gui", Name: "Second"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer extra.Close()
+	if _, err := extra.Bootstrap(ctx, client.BootstrapParams{}); err != nil {
+		t.Fatal(err)
+	}
+	var ambiguity bytes.Buffer
+	cmd := weftcli.App{Stderr: &ambiguity, Env: func(string) string { return "" }}
+	if code := cmd.Run(ctx, []string{"--socket", sock, "app", "maximize"}); code == 0 || !strings.Contains(ambiguity.String(), "multiple Weft") {
+		t.Fatalf("ambiguous target: %d %s", code, ambiguity.String())
+	}
+	run(nil, "-C", guiClientID, "app", "maximize", "--toggle")
+	a.WaitUntil(2*time.Second, func() bool {
+		return slices.ContainsFunc(a.Window, func(req nsgotest.WindowRequest) bool { return req.Action == nsgotest.WindowToggleMaximize })
+	})
+	extra.Close()
+	a.WaitUntil(2*time.Second, func() bool {
+		clients, err := cli.ListClients(ctx)
+		return err == nil && !slices.ContainsFunc(clients, func(cl protocol.ClientRecord) bool { return cl.Info.Name == "Second" })
+	})
+	var actions []protocol.ActionSpec
+	if err := json.Unmarshal([]byte(run(nil, "-C", guiClientID, "actions")), &actions); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"client.tab.rename", "client.window.maximize", "client.window.fullscreen.toggle", "pane.split.down"} {
+		if !slices.ContainsFunc(actions, func(action protocol.ActionSpec) bool { return action.Name == name }) {
+			t.Fatalf("missing action %q", name)
+		}
+	}
+	for _, tc := range []struct {
+		args   []string
+		action nsgotest.WindowAction
+		on     bool
+	}{
+		{[]string{"app", "maximize"}, nsgotest.WindowSetMaximized, true},
+		{[]string{"-C", guiClientID, "do", "client.window.restore"}, nsgotest.WindowSetMaximized, false},
+		{[]string{"app", "fullscreen", "--on"}, nsgotest.WindowSetFullScreen, true},
+		{[]string{"do", "client.window.fullscreen.toggle"}, nsgotest.WindowToggleFullScreen, false},
+	} {
+		start := len(a.Window)
+		run(nil, tc.args...)
+		a.WaitUntil(2*time.Second, func() bool {
+			return slices.ContainsFunc(a.Window[start:], func(req nsgotest.WindowRequest) bool {
+				return req.Action == tc.action && req.On == tc.on
+			})
+		})
+	}
 	if _, err := cli.ClientPerform(ctx, guiClientID, sessID, "client.notify", map[string]any{"message": "CLI_PERFORM_OK"}); err != nil {
 		t.Fatalf("ClientPerform client.notify: %v", err)
 	}
 	a.WaitUntil(3*time.Second, func() bool {
 		return store.ToastMessage.Get() == "CLI_PERFORM_OK"
 	})
+	run(nil, "new", "destination", "--", "/bin/sh")
+	run(nil, "session", "move", "destination", "--before", sessID)
+	run(nil, "-s", sessID, "tab", "move", "Build", "--to", "destination", "--index", "1", "--focus")
+	run(map[string]string{"WEFT_SESSION": sessID, "WEFT_BLOCK": second.Layout.FocusedBlockID, "WEFT_WINDOW": second.WindowID}, "rename", "tab", "Moved")
+	sessions, err := cli.ListSessions(ctx)
+	if err != nil || len(sessions) != 2 || sessions[0].Label != "destination" {
+		t.Fatalf("session order %v: %v", sessions, err)
+	}
+	dst, err := cli.ViewSession(ctx, sessions[0].SessionID)
+	if err != nil || len(dst.Windows) != 2 || dst.Windows[0].Label != "Moved" || dst.ActiveWindowID != second.WindowID {
+		t.Fatalf("transferred window %+v: %v", dst, err)
+	}
 }
 
 func TestRealShellMultiTabEmbeddedServerNoDisconnect(t *testing.T) {

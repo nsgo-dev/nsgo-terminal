@@ -249,17 +249,25 @@ weft events --type block.status_changed,block.resume_recorded,block.notification
 }
 ```
 
-## 一键安装 Agent Skill（`weft skill`）
+## 让 Agent 在启动时识别 Weft
 
-Weft 内置了面向 AI 编程 Agent 的 Skill 存根，帮助 Agent 安全地发现会话、切分窗格、读取缓冲区与控制已连接的 Weft 客户端：
+先确保 Agent 的 `PATH` 能找到新版 `weft`。用 `--dry-run` 预览将改动的文件，再安装。安装后在 Codex 的 `/hooks` 中核对并信任 Weft 命令，然后在 Weft 窗格里开启新会话。
 
 ```bash
-# 安装 Weft Skill（~/.agents/skills/weft/SKILL.md）
+weft skill setup --dry-run
 weft skill setup
-
-# 查看完整的 Agent 使用指南
+weft skill status --json
 weft skill show
-
-# 移除已安装的 Skill
-weft skill remove
 ```
+
+默认按可执行文件和配置目录检测 Agent。用 `--agent codex --agent claude` 限定范围。重复安装会保留其他 Hook 和设置。
+
+- Claude Code 使用 `~/.claude/skills/weft/SKILL.md` 和 `~/.claude/settings.json`，可用 `CLAUDE_CONFIG_DIR` 改变根目录。
+- Codex 的启动 Hook 写入 `$CODEX_HOME/hooks.json`，默认在 `~/.codex` 下。Codex、OpenCode、Pi 共用 `~/.agents/skills/weft/SKILL.md`。OpenCode 和 Pi 只安装 Skill。
+- `--project` 把 Skill 放到仓库根目录下，在仓库外使用当前目录。项目级只写 Claude Code 的 `.claude/settings.local.json` Hook。用 `--dir DIR` 或 `WEFT_SKILL_DIR` 可以只管理一个指定目录中的 Skill。
+
+启动时，`SessionStart` 仅在检测到格式有效的 `WEFT_BLOCK` 时返回简短的命令说明。共享后台进程可能继承其他窗格的 ID，操作前请核对目标。完整指南由 `weft __internal skill` 按需读取。工作状态上报另用 `weft agent hooks` 管理。
+
+自动命名提示默认关闭。用 `weft skill setup --session-naming` 启用，用 `--session-naming=false` 关闭。不传此选项时保留已安装 Hook 的选择。
+
+自定义同名 Skill 默认受保护，只有 `setup --force` 能覆盖。用 `weft skill remove --dry-run` 预览卸载，确认后运行 `weft skill remove`。移除共用的 Skill 文件会同时影响读取它的三个 Agent。

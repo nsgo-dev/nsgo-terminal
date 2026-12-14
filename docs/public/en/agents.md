@@ -249,17 +249,25 @@ Example `block.status_changed` event payload:
 }
 ```
 
-## Installing the Agent Skill (`weft skill`)
+## Make agents aware of Weft at startup
 
-Weft ships with a built-in skill stub that teaches AI coding agents how to discover sessions, open split panes, inspect buffers, and control connected Weft apps safely:
+Make sure the updated `weft` is on the agent's `PATH`. Preview the affected files before installing. In Codex, review and trust the Weft command in `/hooks`, then start a new session inside a Weft pane.
 
 ```bash
-# Install the Weft skill stub (~/.agents/skills/weft/SKILL.md)
+weft skill setup --dry-run
 weft skill setup
-
-# Inspect the full CLI guide printed to agents
+weft skill status --json
 weft skill show
-
-# Remove the installed skill stub
-weft skill remove
 ```
+
+Setup detects agents by executable or configuration directory. Limit the selection with repeated flags such as `--agent codex --agent claude`. Repeating setup preserves other hooks and settings.
+
+- Claude Code uses `~/.claude/skills/weft/SKILL.md` and `~/.claude/settings.json`. Set `CLAUDE_CONFIG_DIR` to change the root.
+- Codex uses `$CODEX_HOME/hooks.json`, defaulting to `~/.codex/hooks.json`. Codex, OpenCode and Pi share `~/.agents/skills/weft/SKILL.md`. OpenCode and Pi get the skill only.
+- `--project` installs skills in the repository root or the current directory outside a repository. Only Claude Code receives a project hook in `.claude/settings.local.json`. Use `--dir DIR` or `WEFT_SKILL_DIR` for a standalone skill without hooks.
+
+The `SessionStart` hook returns a short command guide only when it sees a valid `WEFT_BLOCK`. A shared background process can inherit another pane's IDs. Verify targets before acting. The skill loads the full guide on demand from `weft __internal skill`. Manage progress reporting separately with `weft agent hooks`.
+
+Session naming hints default to off. Use `weft skill setup --session-naming` to enable them or `--session-naming=false` to disable them. Omit the flag to keep an existing hook's choice.
+
+Setup protects unrelated skills named weft unless you pass `--force`. Preview removal with `weft skill remove --dry-run`, then run `weft skill remove`. Removing the shared skill affects all three agents that read it.
