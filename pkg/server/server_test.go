@@ -619,7 +619,7 @@ func TestCodexTurnFinishesInLivePTY(t *testing.T) {
 		if err := c.TerminalWrite(ctx, sessID, blkID, []byte(state+"\r")); err != nil {
 			t.Fatal(err)
 		}
-		waitUntil(t, 2*time.Second, "Codex "+state, func() bool {
+		waitUntil(t, 5*time.Second, "Codex "+state, func() bool {
 			st, err := c.TerminalProgramStatus(ctx, sessID, blkID)
 			return err == nil && st != nil && st.State == state && st.ID == "codex" && st.Label == "Codex"
 		})

@@ -166,6 +166,74 @@ func TestCodexNativeStatusSurvivesRedraws(t *testing.T) {
 	}
 }
 
+func TestCodexNativePrecedenceOverLegacyHookAndDialogClear(t *testing.T) {
+	now := time.Now()
+	d := NewDetector(nil)
+	d.nowFunc = func() time.Time { return now }
+	p := osc.NewParser(osc.Callbacks{OnStatus: d.FeedExplicitStatus, OnTitle: d.FeedTitle})
+	feed := func(output string) {
+		p.Feed([]byte(output))
+		d.FeedOutput([]byte(output))
+	}
+
+	// Pre-native banner + working text followed by native done.
+	feed("OpenAI Codex\r\nWorking (4s • Esc to interrupt)\r\n")
+	feed("\x1b]7501;state=done:app=Codex\x1b\\")
+
+	// Legacy `weft status done --agent codex '<json>'` notify hook arrives asynchronously:
+	// must not drop native Codex mode or overwrite message with hook JSON.
+	d.FeedExplicitStatus(protocol.ProgramStatus{
+		State:   protocol.ProgramStateDone,
+		ID:      "codex",
+		Label:   "Codex",
+		Message: `{"type":"agent-turn-complete"}`,
+	})
+	now = now.Add(time.Minute)
+	feed("\x1b[0m")
+	if st := d.Status(); st.State != protocol.ProgramStateDone || st.App != "codex" || st.Message != "" {
+		t.Fatalf("legacy hook broke native done status: %+v", st)
+	}
+
+	// Late legacy notify hook arriving after next turn started must not revert working to done.
+	feed("\x1b]7501;state=working:app=codex\x1b\\")
+	d.FeedExplicitStatus(protocol.ProgramStatus{
+		State: protocol.ProgramStateDone,
+		ID:    "codex",
+		Label: "Codex",
+	})
+	if st := d.Status(); st.State != protocol.ProgramStateWorking || st.App != "codex" {
+		t.Fatalf("late legacy hook overwrote working: %+v", st)
+	}
+
+	// Dialog-scoped clear clears only the matching dialog without exiting native Codex mode.
+	feed("\x1b]7501;state=blocked:app=codex:kind=permission:id=dialog-1\x1b\\")
+	if st := d.Status(); st.State != protocol.ProgramStateBlocked || st.ID != "dialog-1" || st.Label != "Codex" {
+		t.Fatalf("blocked dialog: %+v", st)
+	}
+	feed("\x1b]7501;state=clear:id=dialog-2\x1b\\")
+	if st := d.Status(); st.State != protocol.ProgramStateBlocked || st.ID != "dialog-1" {
+		t.Fatalf("mismatched dialog clear should be ignored: %+v", st)
+	}
+	feed("\x1b]7501;state=clear:id=dialog-1\x1b\\")
+	if st := d.Status(); st.State != protocol.ProgramStateIdle || st.App != "codex" || st.ID != "codex" || st.Label != "Codex" {
+		t.Fatalf("matching dialog clear should keep native Codex idle: %+v", st)
+	}
+	// Redraws after dialog clear still must not override native Codex.
+	feed("Working (4s • Esc to interrupt)\r\n")
+	if st := d.Status(); st.State != protocol.ProgramStateIdle || st.App != "codex" {
+		t.Fatalf("redraw after dialog clear should not override native Codex: %+v", st)
+	}
+
+	// Shell reclaiming window title exits native Codex even from idle.
+	d.FeedTitle("zsh — ~/repo")
+	if st := d.Status(); st.State != protocol.ProgramStateIdle || st.App != "" {
+		t.Fatalf("shell title should clear native Codex: %+v", st)
+	}
+	if _, ok := d.ActiveAgent(); ok {
+		t.Fatal("expected activeAgent cleared after shell title")
+	}
+}
+
 func TestDetectorCodexAndAiderZeroConfig(t *testing.T) {
 	var last protocol.ProgramStatus
 	d := NewDetector(func(st protocol.ProgramStatus) { last = st })

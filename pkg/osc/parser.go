@@ -462,15 +462,7 @@ func (p *Parser) handleOSC7501(body string) {
 	}
 
 	// Codex separates status fields with colons. Legacy messages can contain literal colons.
-	sep := byte(';')
-	if !hasSemi {
-		switch {
-		case strings.ContainsRune(trimmed, ','):
-			sep = ','
-		case strings.HasPrefix(trimmed, "state=") && strings.ContainsRune(trimmed, ':'):
-			sep = ':'
-		}
-	}
+	sep := detectStatusKVSep(trimmed, hasSemi)
 	status := protocol.ProgramStatus{UpdatedAt: now}
 	if !applyStatusKV(&status, trimmed, sep) {
 		return
@@ -479,6 +471,26 @@ func (p *Parser) handleOSC7501(body string) {
 		return
 	}
 	p.cb.OnStatus(status)
+}
+
+func detectStatusKVSep(trimmed string, hasSemi bool) byte {
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "state=") || strings.HasPrefix(lower, "status=") {
+		if idx := strings.IndexAny(trimmed, ";,:"); idx >= 0 {
+			return trimmed[idx]
+		}
+		return ';'
+	}
+	if hasSemi {
+		return ';'
+	}
+	if strings.ContainsRune(trimmed, ',') {
+		return ','
+	}
+	if strings.ContainsRune(trimmed, ':') {
+		return ':'
+	}
+	return ';'
 }
 
 func applyStatusKV(status *protocol.ProgramStatus, s string, sep byte) bool {
