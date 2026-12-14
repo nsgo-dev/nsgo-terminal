@@ -82,11 +82,11 @@ weft ls
 ### macOS、Linux 与 Windows
 
 ```bash
-# 通过 NSGo 直接运行原生桌面端
+# 运行桌面端，或选择一个平台构建
 go tool nsgo run ./apps/terminal
-
-# 或打包独立原生应用
-go tool nsgo build ./apps/terminal
+make build-macos
+make build-windows
+make build-linux
 ```
 
 ### Web / WASM
@@ -94,17 +94,17 @@ go tool nsgo build ./apps/terminal
 在浏览器中运行完整 Weft 客户端并通过 WebSocket 镜像连接服务端：
 
 ```bash
-go tool nsgo run --target wasm ./apps/terminal
+go tool nsgo run --target web ./apps/terminal
+make build-web
 ```
 
 ### iOS 与 Android
 
 ```bash
-# 构建 iOS 模拟器或真机应用
-go tool nsgo build --target ios ./apps/terminal
-
-# 构建 Android arm64 原生应用（纯 Go 零 cgo）
-go tool nsgo build --target android ./apps/terminal
+# iOS 真机与模拟器构建均需 Xcode
+make build-ios
+(cd apps/terminal && go tool nsgo build -target ios_simulator)
+make build-android
 ```
 
 在桌面端打开 **设置 → 设备（Settings → Devices）**（或点击工具栏 **配对** 按钮），或运行 `weft pair open` 即可扫码接入手机，详见[移动端与扫码配对](mobile/)。

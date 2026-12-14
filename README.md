@@ -23,7 +23,22 @@ A cross-platform, server-client terminal emulator and persistent multiplexer bui
 
 ## Install
 
-### Prebuilt CLI (macOS / Linux)
+### Release packages
+
+The next tagged release will include the following assets and SHA256 checksums. The mobile and browser clients connect to an existing Weft server.
+
+| Platform | Release assets | Local build |
+| --- | --- | --- |
+| macOS | DMG and CLI (arm64, x64) | `make build-macos` |
+| Windows | Installer and CLI (x64, arm64) | `make build-windows` |
+| Linux | Desktop packages and CLI (x64, arm64) | `make build-linux` |
+| Android | arm64 APK | `make build-android` |
+| iOS | arm64 device IPA | `make build-ios` |
+| Web/WASM | Static client ZIP to serve over HTTP(S) | `make build-web` |
+
+Local desktop targets build the default architecture for each platform. Use `go tool nsgo build -target ios_simulator` from `apps/terminal` for a simulator build. Both iOS targets require a Mac with Xcode.
+
+### CLI installer (macOS / Linux)
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/nsgo-dev/weft-app/main/scripts/install.sh | sh
@@ -96,6 +111,13 @@ make test-all       # 4-platform zero-cgo go vet + -race package/CLI tests + NSG
 make test-macos     # Native macOS visual acceptance suite
 make website        # Build and typecheck bilingual website
 ```
+
+### CI and release signing
+
+Pull requests build all six clients. CI runs desktop tests, a browser startup test and an iPhone simulator test, and checks the Android APK signature, package ID and native libraries. Release signing secrets are used only in the release workflow.
+
+- Android uses `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and optionally `ANDROID_KEY_PASSWORD` for a separate key password. Without a keystore, the APK is marked `-debug-signed.apk` and uses a temporary key. Updating across different keys requires uninstalling the previous build, which clears its local data.
+- iOS uses `IOS_PROVISIONING_PROFILE_BASE64` for `dev.nsgo.weft` with `IOS_DISTRIBUTION_P12` and `IOS_DISTRIBUTION_P12_PASSWORD`. Without a profile, the archive is marked `-unsigned.ipa` and must be signed before device installation.
 
 ## License
 

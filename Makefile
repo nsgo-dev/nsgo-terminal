@@ -1,4 +1,4 @@
-.PHONY: build-cli install-cli build-macos build-android doctor test test-headless test-macos test-all vet-all website clean
+.PHONY: build-cli install-cli build-macos build-windows build-linux build-android build-ios build-web doctor test test-headless test-macos test-all vet-all website clean
 
 INSTALL_DIR ?= $(HOME)/.local/bin
 
@@ -12,6 +12,18 @@ install-cli: build-cli
 
 build-macos:
 	cd apps/terminal && go tool nsgo build -target macos_arm64 -installers=false
+
+build-windows:
+	cd apps/terminal && go tool nsgo build -target windows_x64 -installers=false
+
+build-linux:
+	cd apps/terminal && go tool nsgo build -target linux_x64 -installers=false
+
+build-ios:
+	cd apps/terminal && go tool nsgo build -target ios
+
+build-web:
+	cd apps/terminal && go tool nsgo build -target web
 
 build-android:
 	cd apps/terminal && go tool nsgo build -target android_arm64

@@ -82,11 +82,11 @@ Launch the NSGo native application from `apps/terminal`. On desktop, it starts o
 ### macOS, Linux, and Windows
 
 ```bash
-# Run the native desktop GUI via NSGo
+# Run the desktop app or build for a specific platform
 go tool nsgo run ./apps/terminal
-
-# Or build a standalone native app bundle
-go tool nsgo build ./apps/terminal
+make build-macos
+make build-windows
+make build-linux
 ```
 
 ### Web / WASM
@@ -94,17 +94,17 @@ go tool nsgo build ./apps/terminal
 Run the Weft client directly in any modern browser connected to your server's WebSocket endpoint:
 
 ```bash
-go tool nsgo run --target wasm ./apps/terminal
+go tool nsgo run --target web ./apps/terminal
+make build-web
 ```
 
 ### iOS & Android
 
 ```bash
-# Build for iOS Simulator or device
-go tool nsgo build --target ios ./apps/terminal
-
-# Build for Android arm64 (pure Go, zero cgo)
-go tool nsgo build --target android ./apps/terminal
+# iOS device and simulator builds require Xcode
+make build-ios
+(cd apps/terminal && go tool nsgo build -target ios_simulator)
+make build-android
 ```
 
 Pair your phone via **Settings → Devices** (or the toolbar **Pair** button) on desktop, or by running `weft pair open`. See [Mobile & QR Pairing](mobile/).

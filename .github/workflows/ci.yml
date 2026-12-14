@@ -5,8 +5,12 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   go-test:
+    name: Linux
     # NSGO_TEST_RUNNER=cirun-linux moves this job to a GCP Spot VM defined in nsgo-dev/.cirun, outside the organization's 20 shared runners; fork pull requests get no repository variables and keep the hosted runner.
     runs-on: ${{ vars.NSGO_TEST_RUNNER && format('{0}--{1}', vars.NSGO_TEST_RUNNER, github.run_id) || 'ubuntu-latest' }}
     steps:
@@ -14,7 +18,13 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.27.5"
-      - name: Vet all targets
+      - name: Build Linux desktop and CLI
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          go build ./cmd/weft ./apps/terminal
+          (cd apps/terminal && go tool nsgo build -target linux_x64 -installers=false -channel none -output "$RUNNER_TEMP/linux")
+      - name: Vet Linux, Windows and Web
         run: |
           go vet ./pkg/... ./cmd/... ./apps/terminal/...
           GOOS=windows CGO_ENABLED=0 go vet ./pkg/... ./cmd/... ./apps/terminal/...
@@ -23,6 +33,51 @@ jobs:
         run: go test -race ./pkg/... ./cmd/...
       - name: Test NSGo app headless
         run: go tool nsgo test ./apps/terminal/...
+
+  clients:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macOS, target: macos_arm64, runner: macos-15 }
+          - { name: Windows, target: windows_x64, runner: windows-latest }
+          - { name: Android, target: android_arm64, runner: ubuntu-latest }
+          - { name: iOS, target: ios, runner: macos-15 }
+          - { name: Web/WASM, target: web, runner: ubuntu-latest }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+      WEFT_SOCKET: ${{ github.workspace }}/.ci-weft.sock
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+      - name: Build desktop and CLI, test native packages
+        if: runner.os == 'Windows' || matrix.target == 'macos_arm64'
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          go build ./cmd/weft
+          go test ./pkg/layout ./pkg/osc ./pkg/protocol
+          (cd apps/terminal && go tool nsgo build -target "$TARGET" -channel none -installers=false -output dist)
+          go tool nsgo test -run '^TestBootAndInitialRender$' ./apps/terminal
+      - name: Build and verify client package
+        if: matrix.target == 'android_arm64' || matrix.target == 'web' || matrix.target == 'ios'
+        run: scripts/build-client.sh "$TARGET" "$RUNNER_TEMP/verified"
+      - name: Test web startup in Chromium
+        if: matrix.target == 'web'
+        run: go tool nsgo test -target web -run '^TestBootAndInitialRender$' ./apps/terminal
+      - name: Test the mobile shell on an iPhone simulator
+        if: matrix.target == 'ios'
+        run: go tool nsgo test -target ios_simulator -run '^TestNarrowMobileViewportLayout$' ./apps/terminal
 
   website:
     runs-on: ubuntu-latest
