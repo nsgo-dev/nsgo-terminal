@@ -83,7 +83,7 @@ Launch the NSGo native application from `apps/terminal`. On desktop, it starts o
 
 ```bash
 # Run the desktop app or build for a specific platform
-go tool nsgo run ./apps/terminal
+go tool nsgo dev ./apps/terminal
 make build-macos
 make build-windows
 make build-linux
@@ -94,7 +94,7 @@ make build-linux
 Run the Weft client directly in any modern browser connected to your server's WebSocket endpoint:
 
 ```bash
-go tool nsgo run --target web ./apps/terminal
+go tool nsgo dev -target web ./apps/terminal
 make build-web
 ```
 
