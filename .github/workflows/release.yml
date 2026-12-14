@@ -359,9 +359,10 @@ jobs:
           PROFILE: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
           CERTIFICATE: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 && secrets.IOS_DISTRIBUTION_P12 || '' }}
           CERTIFICATE_PASSWORD: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 && secrets.IOS_DISTRIBUTION_P12_PASSWORD || '' }}
-          HAS_IOS_SIGNING_SECRET: ${{ secrets.IOS_DISTRIBUTION_P12 != '' || secrets.IOS_DISTRIBUTION_P12_PASSWORD != '' }}
         run: |
+          # Distribution credentials are shared across the organization. Only a Weft provisioning profile opts this app into signing.
           if [[ -n "$PROFILE" ]]; then
+            : "${CERTIFICATE:?Set IOS_DISTRIBUTION_P12}"
             umask 077
             keychain="$RUNNER_TEMP/weft-ios.keychain-db"
             p12="$RUNNER_TEMP/ios.p12"
@@ -372,7 +373,7 @@ jobs:
             }
             trap cleanup EXIT
             printf '%s' "$PROFILE" | base64 --decode > "$WEFT_IOS_PROFILE"
-            printf '%s' "${CERTIFICATE:?Set IOS_DISTRIBUTION_P12}" | base64 --decode > "$p12"
+            printf '%s' "$CERTIFICATE" | base64 --decode > "$p12"
             password="$(openssl rand -base64 24)"
             security create-keychain -p "$password" "$keychain"
             security set-keychain-settings -lut 21600 "$keychain"
@@ -382,13 +383,10 @@ jobs:
             security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
             # shellcheck disable=SC2046
             security list-keychains -d user -s "$keychain" $(security list-keychains -d user | xargs)
-          elif [[ "$HAS_IOS_SIGNING_SECRET" == "true" ]]; then
-            echo "::error::iOS signing settings are incomplete. Set IOS_PROVISIONING_PROFILE_BASE64."
-            exit 1
           else
             echo "::warning::Publishing an unsigned IPA. Sign it before installing on devices."
           fi
-          unset PROFILE CERTIFICATE CERTIFICATE_PASSWORD HAS_IOS_SIGNING_SECRET
+          unset PROFILE CERTIFICATE CERTIFICATE_PASSWORD
           scripts/build-client.sh ios "$RUNNER_TEMP/out" "$APP_VERSION"
       - name: Package Web/WASM site
         if: matrix.target == 'web'
