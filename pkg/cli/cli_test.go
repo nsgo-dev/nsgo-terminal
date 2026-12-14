@@ -1532,7 +1532,9 @@ func TestDialFuncOverNetPipe(t *testing.T) {
 }
 
 func TestLayoutCommandValidation(t *testing.T) {
-	app, _, stderr := newTestApp(t, newFakeWeftServer(t), nil)
+	var stdout, stderr bytes.Buffer
+	app := App{Stdout: &stdout, Stderr: &stderr, Env: func(string) string { return "" }}
+	unusedSock := filepath.Join(t.TempDir(), "unused.sock")
 	for _, args := range [][]string{
 		{"tab", "move", "--index", "0"},
 		{"tab", "move", "--before", "2", "--index", "1"},
@@ -1542,11 +1544,18 @@ func TestLayoutCommandValidation(t *testing.T) {
 		{"app", "maximize", "unexpected"},
 		{"app", "close", "--toggle"},
 		{"tab", "next", "other"},
+		{"tab", "focus", "--next", "--prev"},
+		{"tab", "focus", "a", "b"},
 	} {
 		stderr.Reset()
-		if code := app.Run(t.Context(), args); code != ExitUsage {
+		if code := app.Run(t.Context(), append([]string{"--socket", unusedSock, "--no-autostart"}, args...)); code != ExitUsage {
 			t.Errorf("%v exit=%d: %s", args, code, stderr.String())
 		}
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := app.Run(t.Context(), []string{"rename", "--help"}); code != ExitOK || !strings.Contains(stdout.String(), "Usage: weft rename") {
+		t.Errorf("rename --help exit=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
 }
 

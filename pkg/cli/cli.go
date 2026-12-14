@@ -865,6 +865,10 @@ func (s *runState) dispatch(ctx context.Context, cmd string, args []string) erro
 		if err != nil {
 			return err
 		}
+		if s.global.Help && resource == "" {
+			s.printCommandHelp("rename", nil)
+			return nil
+		}
 		switch resource {
 		case "tab", "window":
 			return s.cmdWindowRename(ctx, rest)
