@@ -83,25 +83,58 @@ func (d *Detector) FeedExplicitStatus(st protocol.ProgramStatus) {
 	if st.UpdatedAt.IsZero() {
 		st.UpdatedAt = now
 	}
-	if d.nativeCodexLocked() && st.App == "" && st.State == protocol.ProgramStateIdle {
-		// Codex sends a bare clear on exit. Forget its banner and stale footer before the shell resumes.
-		d.activeAgent = Info{}
-		d.hasAgent = false
+	clearedNative := false
+	if d.nativeCodexLocked() && st.App == "" {
+		identity := cmp.Or(st.ID, st.Label)
+		info, known := Lookup(identity)
+		switch {
+		case st.State == protocol.ProgramStateIdle && (identity == "" || (known && info.Kind == KindCodex)):
+			// Codex sends a bare clear on exit (or a user clears Codex explicitly).
+			// Forget its banner and stale footer before the shell resumes.
+			d.activeAgent = Info{}
+			d.hasAgent = false
+			d.recentBuf = d.recentBuf[:0]
+			d.ansiState = ansiGround
+			st.ID = ""
+			st.Label = ""
+			clearedNative = true
+		case st.State == protocol.ProgramStateIdle && !known && st.ID != "" && st.Label == "":
+			// Dialog-scoped clear (e.g. state=clear:id=dialog-1) clears only the matching
+			// dialog without exiting Codex.
+			if st.ID != d.status.ID {
+				d.mu.Unlock()
+				return
+			}
+			st.App = string(KindCodex)
+			st.ID = string(KindCodex)
+			st.Label = d.activeAgent.Name
+		case known && info.Kind == KindCodex:
+			// Native Codex lifecycle takes precedence over legacy `weft status --agent codex` hooks.
+			d.mu.Unlock()
+			return
+		}
+	}
+	if !clearedNative {
+		if identity := cmp.Or(st.App, st.ID, st.Label); identity != "" {
+			if info, ok := Lookup(identity); ok {
+				d.activeAgent = info
+				d.hasAgent = true
+				if st.App != "" {
+					st.App = string(info.Kind)
+				}
+				st.ID = cmp.Or(st.ID, string(info.Kind))
+				st.Label = cmp.Or(st.Label, info.Name)
+			}
+		} else if d.hasAgent && st.State != protocol.ProgramStateIdle {
+			st.ID = string(d.activeAgent.Kind)
+			st.Label = d.activeAgent.Name
+		}
+	}
+
+	if st.App == string(KindCodex) {
 		d.recentBuf = d.recentBuf[:0]
 		d.ansiState = ansiGround
 	}
-	if identity := cmp.Or(st.App, st.ID, st.Label); identity != "" {
-		if info, ok := Lookup(identity); ok {
-			d.activeAgent = info
-			d.hasAgent = true
-			st.ID = cmp.Or(st.ID, string(info.Kind))
-			st.Label = cmp.Or(st.Label, info.Name)
-		}
-	} else if d.hasAgent && st.State != protocol.ProgramStateIdle {
-		st.ID = string(d.activeAgent.Kind)
-		st.Label = d.activeAgent.Name
-	}
-
 	if st.State == protocol.ProgramStateIdle || st.App == string(KindCodex) {
 		d.explicitUntil = time.Time{}
 	} else {
@@ -230,6 +263,7 @@ func (d *Detector) FeedTitle(title string) {
 		d.hasAgent = false
 		d.activeAgent = Info{}
 		d.recentBuf = d.recentBuf[:0]
+		d.ansiState = ansiGround
 		if d.nativeCodexLocked() || (now.After(d.explicitUntil) && d.status.State != protocol.ProgramStateIdle) {
 			st := protocol.ProgramStatus{State: protocol.ProgramStateIdle, UpdatedAt: now}
 			cb, emit := d.commitLocked(st)

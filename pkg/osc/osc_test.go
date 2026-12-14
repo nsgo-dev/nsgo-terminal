@@ -32,7 +32,8 @@ func TestOSC7501CodexLifecycle(t *testing.T) {
 	}
 	feedOneByteAtATime(p, []byte("\x1b]7501;state=blocked:app=codex:kind=permission:id=dialog-1\x1b\\\x1b]7501;state=clear:id=dialog-1\x1b\\"))
 	feedOneByteAtATime(p, []byte("\x1b]7501;state=working;message=remote:port=22\x07\x1b]7501;state=done,message=time:12:30\x07"))
-	want := []string{"idle", "working", "blocked", "done", "error", "blocked", "idle", "working", "done"}
+	feedOneByteAtATime(p, []byte("\x1b]7501;state=blocked:app=codex:message=Allow, once; now\x1b\\\x1b]7501;app=codex:state=done\x1b\\\x1b]7501;STATE=working:app=Codex\x1b\\"))
+	want := []string{"idle", "working", "blocked", "done", "error", "blocked", "idle", "working", "done", "blocked", "done", "working"}
 	if len(got) != len(want) {
 		t.Fatalf("got %d reports, want %d: %+v", len(got), len(want), got)
 	}
@@ -45,7 +46,10 @@ func TestOSC7501CodexLifecycle(t *testing.T) {
 		t.Fatalf("lost Codex app or blocking reason: %+v", got[5:7])
 	}
 	if got[5].ID != "dialog-1" || got[6].ID != "dialog-1" || got[7].Message != "remote:port=22" || got[8].Message != "time:12:30" {
-		t.Fatalf("lost dialog IDs or message delimiters: %+v", got[5:])
+		t.Fatalf("lost dialog IDs or message delimiters: %+v", got[5:9])
+	}
+	if got[9].App != "codex" || got[9].Message != "Allow, once; now" || got[10].App != "codex" || got[11].App != "Codex" {
+		t.Fatalf("colon-delimited edge cases mismatch: %+v", got[9:])
 	}
 }
 
