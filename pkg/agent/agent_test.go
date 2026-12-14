@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nsgo-dev/weft-app/pkg/osc"
 	"github.com/nsgo-dev/weft-app/pkg/protocol"
 )
 
@@ -114,6 +115,54 @@ func TestDetectorClaudeCodeLifecycle(t *testing.T) {
 	d.FeedCommandMark(MarkCommandEnd, "claude", 0, true)
 	if _, ok := d.ActiveAgent(); ok {
 		t.Fatal("expected active agent cleared after command exit")
+	}
+}
+
+func TestCodexNativeStatusSurvivesRedraws(t *testing.T) {
+	now := time.Now()
+	d := NewDetector(nil)
+	d.nowFunc = func() time.Time { return now }
+	p := osc.NewParser(osc.Callbacks{OnStatus: d.FeedExplicitStatus, OnTitle: d.FeedTitle})
+	feed := func(output string) {
+		p.Feed([]byte(output))
+		d.FeedOutput([]byte(output))
+	}
+	check := func(state string) {
+		t.Helper()
+		if st := d.Status(); st.State != state || st.ID != "codex" || st.Label != "Codex" {
+			t.Fatalf("want Codex %s, got %+v", state, st)
+		}
+	}
+	feed("OpenAI Codex\r\nWorking (4s • Esc to interrupt)\r\n\x1b]0;⠋ Review | project\x07")
+	check("working")
+	feed("\x1b]7501;state=done:app=codex\x1b\\\x1b]0;Review | project\x07")
+	check("done")
+	now = now.Add(time.Minute)
+	d.FeedNotification(protocol.TerminalNotification{Title: "Codex", Body: "Needs attention"})
+	d.FeedOSC9Progress(protocol.ProgramStatus{State: "working"})
+	feed("\x1b[0m")
+	check("done")
+	feed("\x1b]7501;state=idle:app=codex\x1b\\")
+	check("idle")
+	d.FeedInput([]byte("\r"))
+	feed("\x1b]7501;state=working:app=codex\x1b\\")
+	now = now.Add(time.Minute)
+	d.FeedBell()
+	feed("› Type your message\r\n")
+	check("working")
+	feed("\x1b]7501;state=blocked:app=codex:kind=question\x1b\\")
+	d.FeedInput([]byte("y"))
+	check("blocked")
+	feed("\x1b]7501;state=error:app=codex\x1b\\")
+	d.FeedTitle("⠋ Review | project")
+	check("error")
+	feed("\x1b]7501;state=clear\x1b\\")
+	if st := d.Status(); st.State != "idle" {
+		t.Fatalf("clear: %+v", st)
+	}
+	d.FeedTitle("⠙ Claude Code")
+	if st := d.Status(); st.State != "working" || st.ID != "claude" {
+		t.Fatalf("other agent after Codex exit: %+v", st)
 	}
 }
 

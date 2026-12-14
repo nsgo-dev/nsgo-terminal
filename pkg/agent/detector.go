@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"strings"
 	"sync"
 	"time"
@@ -82,26 +83,26 @@ func (d *Detector) FeedExplicitStatus(st protocol.ProgramStatus) {
 	if st.UpdatedAt.IsZero() {
 		st.UpdatedAt = now
 	}
-	if st.ID != "" {
-		if info, ok := Lookup(st.ID); ok {
+	if d.nativeCodexLocked() && st.App == "" && st.State == protocol.ProgramStateIdle {
+		// Codex sends a bare clear on exit. Forget its banner and stale footer before the shell resumes.
+		d.activeAgent = Info{}
+		d.hasAgent = false
+		d.recentBuf = d.recentBuf[:0]
+		d.ansiState = ansiGround
+	}
+	if identity := cmp.Or(st.App, st.ID, st.Label); identity != "" {
+		if info, ok := Lookup(identity); ok {
 			d.activeAgent = info
 			d.hasAgent = true
-			if st.Label == "" {
-				st.Label = info.Name
-			}
-		}
-	} else if st.Label != "" {
-		if info, ok := Lookup(st.Label); ok {
-			d.activeAgent = info
-			d.hasAgent = true
-			st.ID = string(info.Kind)
+			st.ID = cmp.Or(st.ID, string(info.Kind))
+			st.Label = cmp.Or(st.Label, info.Name)
 		}
 	} else if d.hasAgent && st.State != protocol.ProgramStateIdle {
 		st.ID = string(d.activeAgent.Kind)
 		st.Label = d.activeAgent.Name
 	}
 
-	if st.State == protocol.ProgramStateIdle {
+	if st.State == protocol.ProgramStateIdle || st.App == string(KindCodex) {
 		d.explicitUntil = time.Time{}
 	} else {
 		d.explicitUntil = now.Add(explicitGraceWindow)
@@ -113,10 +114,19 @@ func (d *Detector) FeedExplicitStatus(st protocol.ProgramStatus) {
 	}
 }
 
+// Native Codex emits a complete lifecycle, including idle and clear. Redraws and keystrokes must not override it when a turn lasts longer than the hook grace window.
+func (d *Detector) nativeCodexLocked() bool {
+	return d.status.App == string(KindCodex)
+}
+
 // FeedOSC9Progress ingests Ghostty/ConEmu OSC 9;4 progress reports emitted
 // natively by modern CLIs and coding agents (e.g., Claude Code, Codex).
 func (d *Detector) FeedOSC9Progress(st protocol.ProgramStatus) {
 	d.mu.Lock()
+	if d.nativeCodexLocked() {
+		d.mu.Unlock()
+		return
+	}
 	now := d.now()
 	if st.UpdatedAt.IsZero() {
 		st.UpdatedAt = now
@@ -152,6 +162,10 @@ func (d *Detector) FeedOSC9Progress(st protocol.ProgramStatus) {
 // FeedNotification ingests OSC 9 / OSC 777 notifications emitted by agents or tools.
 func (d *Detector) FeedNotification(n protocol.TerminalNotification) {
 	d.mu.Lock()
+	if d.nativeCodexLocked() {
+		d.mu.Unlock()
+		return
+	}
 	now := d.now()
 	combined := strings.TrimSpace(n.Title + " " + n.Body)
 	if info, ok := IdentifyFromTitle(n.Title); ok {
@@ -204,6 +218,10 @@ func (d *Detector) FeedNotification(n protocol.TerminalNotification) {
 func (d *Detector) FeedTitle(title string) {
 	d.mu.Lock()
 	now := d.now()
+	if d.nativeCodexLocked() && !isShellTitle(title) {
+		d.mu.Unlock()
+		return
+	}
 	if info, ok := IdentifyFromTitle(title); ok {
 		d.activeAgent = info
 		d.hasAgent = true
@@ -212,7 +230,7 @@ func (d *Detector) FeedTitle(title string) {
 		d.hasAgent = false
 		d.activeAgent = Info{}
 		d.recentBuf = d.recentBuf[:0]
-		if now.After(d.explicitUntil) && d.status.State != protocol.ProgramStateIdle {
+		if d.nativeCodexLocked() || (now.After(d.explicitUntil) && d.status.State != protocol.ProgramStateIdle) {
 			st := protocol.ProgramStatus{State: protocol.ProgramStateIdle, UpdatedAt: now}
 			cb, emit := d.commitLocked(st)
 			d.mu.Unlock()
@@ -361,7 +379,7 @@ func (d *Detector) FeedCommandMark(kind MarkKind, command string, exitCode int, 
 func (d *Detector) FeedBell() {
 	d.mu.Lock()
 	now := d.now()
-	if !d.hasAgent || now.Before(d.explicitUntil) {
+	if d.nativeCodexLocked() || !d.hasAgent || now.Before(d.explicitUntil) {
 		d.mu.Unlock()
 		return
 	}
@@ -384,6 +402,10 @@ func (d *Detector) FeedInput(data []byte) {
 		return
 	}
 	d.mu.Lock()
+	if d.nativeCodexLocked() {
+		d.mu.Unlock()
+		return
+	}
 	now := d.now()
 	hasEnter := false
 	for _, b := range data {
@@ -441,6 +463,10 @@ func (d *Detector) FeedOutput(raw []byte) {
 		return
 	}
 	d.mu.Lock()
+	if d.nativeCodexLocked() {
+		d.mu.Unlock()
+		return
+	}
 	d.appendStrippedLocked(raw)
 	window := string(d.recentBuf)
 
@@ -499,7 +525,7 @@ func (d *Detector) commitLocked(st protocol.ProgramStatus) (func(protocol.Progra
 }
 
 func statusEquivalent(a, b protocol.ProgramStatus) bool {
-	if a.State != b.State || a.ID != b.ID || a.Label != b.Label || a.Message != b.Message {
+	if a.App != b.App || a.State != b.State || a.ID != b.ID || a.Label != b.Label || a.Message != b.Message {
 		return false
 	}
 	if (a.Progress == nil) != (b.Progress == nil) {
