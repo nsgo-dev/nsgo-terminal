@@ -83,7 +83,7 @@ weft ls
 
 ```bash
 # 运行桌面端，或选择一个平台构建
-go tool nsgo run ./apps/terminal
+go tool nsgo dev ./apps/terminal
 make build-macos
 make build-windows
 make build-linux
@@ -94,7 +94,7 @@ make build-linux
 在浏览器中运行完整 Weft 客户端并通过 WebSocket 镜像连接服务端：
 
 ```bash
-go tool nsgo run --target web ./apps/terminal
+go tool nsgo dev -target web ./apps/terminal
 make build-web
 ```
 
