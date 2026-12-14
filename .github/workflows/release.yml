@@ -359,6 +359,7 @@ jobs:
           PROFILE: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
           CERTIFICATE: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 && secrets.IOS_DISTRIBUTION_P12 || '' }}
           CERTIFICATE_PASSWORD: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 && secrets.IOS_DISTRIBUTION_P12_PASSWORD || '' }}
+          HAS_IOS_SIGNING_SECRET: ${{ secrets.IOS_DISTRIBUTION_P12 != '' || secrets.IOS_DISTRIBUTION_P12_PASSWORD != '' }}
         run: |
           if [[ -n "$PROFILE" ]]; then
             umask 077
@@ -374,14 +375,20 @@ jobs:
             printf '%s' "${CERTIFICATE:?Set IOS_DISTRIBUTION_P12}" | base64 --decode > "$p12"
             password="$(openssl rand -base64 24)"
             security create-keychain -p "$password" "$keychain"
+            security set-keychain-settings -lut 21600 "$keychain"
             security unlock-keychain -p "$password" "$keychain"
             security import "$p12" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+            rm -f "$p12"
             security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
-            security list-keychains -d user -s "$keychain"
+            # shellcheck disable=SC2046
+            security list-keychains -d user -s "$keychain" $(security list-keychains -d user | xargs)
+          elif [[ "$HAS_IOS_SIGNING_SECRET" == "true" ]]; then
+            echo "::error::iOS signing settings are incomplete. Set IOS_PROVISIONING_PROFILE_BASE64."
+            exit 1
           else
             echo "::warning::Publishing an unsigned IPA. Sign it before installing on devices."
           fi
-          unset PROFILE CERTIFICATE CERTIFICATE_PASSWORD
+          unset PROFILE CERTIFICATE CERTIFICATE_PASSWORD HAS_IOS_SIGNING_SECRET
           scripts/build-client.sh ios "$RUNNER_TEMP/out" "$APP_VERSION"
       - name: Package Web/WASM site
         if: matrix.target == 'web'
