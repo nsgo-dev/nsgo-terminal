@@ -24,6 +24,31 @@ func feedOneByteAtATime(p *Parser, data []byte) {
 	}
 }
 
+func TestOSC7501CodexLifecycle(t *testing.T) {
+	var got []protocol.ProgramStatus
+	p := newTestParser(Callbacks{OnStatus: func(st protocol.ProgramStatus) { got = append(got, st) }})
+	for _, state := range []string{"idle", "working", "blocked", "done", "error"} {
+		feedOneByteAtATime(p, []byte("\x1b]7501;state="+state+":app=codex\x1b\\"))
+	}
+	feedOneByteAtATime(p, []byte("\x1b]7501;state=blocked:app=codex:kind=permission:id=dialog-1\x1b\\\x1b]7501;state=clear:id=dialog-1\x1b\\"))
+	feedOneByteAtATime(p, []byte("\x1b]7501;state=working;message=remote:port=22\x07\x1b]7501;state=done,message=time:12:30\x07"))
+	want := []string{"idle", "working", "blocked", "done", "error", "blocked", "idle", "working", "done"}
+	if len(got) != len(want) {
+		t.Fatalf("got %d reports, want %d: %+v", len(got), len(want), got)
+	}
+	for i, state := range want {
+		if got[i].State != state {
+			t.Fatalf("report %d: got %+v, want %s", i, got[i], state)
+		}
+	}
+	if got[5].App != "codex" || got[5].Message != "permission" || got[6].App != "" {
+		t.Fatalf("lost Codex app or blocking reason: %+v", got[5:7])
+	}
+	if got[5].ID != "dialog-1" || got[6].ID != "dialog-1" || got[7].Message != "remote:port=22" || got[8].Message != "time:12:30" {
+		t.Fatalf("lost dialog IDs or message delimiters: %+v", got[5:])
+	}
+}
+
 func TestOSC7501AllFormats(t *testing.T) {
 	var got []protocol.ProgramStatus
 	p := newTestParser(Callbacks{

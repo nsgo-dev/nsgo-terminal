@@ -243,6 +243,7 @@ type HostConfig struct {
 
 // ProgramStatus holds agent/program progress reported via OSC 7501 or OSC 9;4.
 type ProgramStatus struct {
+	App       string    `json:"app,omitempty"`
 	State     string    `json:"state"`
 	ID        string    `json:"id,omitempty"`
 	Label     string    `json:"label,omitempty"`

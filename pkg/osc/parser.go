@@ -395,8 +395,7 @@ func parseProgressValue(raw string) (*float64, bool) {
 	return &v, true
 }
 
-// handleOSC7501 parses Weft Program Status reports in JSON, key-value (semicolon or comma),
-// or shorthand state-first format.
+// handleOSC7501 parses JSON, key-value and shorthand state-first program status reports.
 func (p *Parser) handleOSC7501(body string) {
 	if p.cb.OnStatus == nil {
 		return
@@ -462,10 +461,15 @@ func (p *Parser) handleOSC7501(body string) {
 		}
 	}
 
-	// 3. Key-value format (semicolon-delimited, or comma-delimited when no semicolons exist).
+	// Codex separates status fields with colons. Legacy messages can contain literal colons.
 	sep := byte(';')
-	if !strings.ContainsRune(trimmed, ';') && strings.ContainsRune(trimmed, ',') {
-		sep = ','
+	if !hasSemi {
+		switch {
+		case strings.ContainsRune(trimmed, ','):
+			sep = ','
+		case strings.HasPrefix(trimmed, "state=") && strings.ContainsRune(trimmed, ':'):
+			sep = ':'
+		}
 	}
 	status := protocol.ProgramStatus{UpdatedAt: now}
 	if !applyStatusKV(&status, trimmed, sep) {
@@ -495,6 +499,14 @@ func applyStatusKV(status *protocol.ProgramStatus, s string, sep byte) bool {
 				status.State = st
 				matched++
 			}
+		case "app":
+			status.App = strings.TrimSpace(v)
+			matched++
+		case "kind":
+			if status.Message == "" {
+				status.Message = strings.TrimSpace(v)
+			}
+			matched++
 		case "id":
 			status.ID = strings.TrimSpace(v)
 			matched++

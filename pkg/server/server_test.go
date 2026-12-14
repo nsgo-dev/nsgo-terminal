@@ -595,6 +595,37 @@ func TestMirrorPollIntervalBackoff(t *testing.T) {
 	}
 }
 
+func TestCodexTurnFinishesInLivePTY(t *testing.T) {
+	srv := startTestServer(t, Options{})
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	c, err := client.Dial(ctx, "unix://"+srv.SocketPath(), client.DialOptions{Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	// Keep the PTY alive across turns so neither shell prompts nor process exit can signal completion.
+	boot, err := c.Bootstrap(ctx, client.BootstrapParams{
+		CreateIfMissing: true,
+		Command:         []string{"/bin/sh", "-c", `while read -r state; do printf '\033]7501;state=%s:app=codex\033\\' "$state"; done`},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessID := boot.Session.SessionID
+	blkID := boot.Session.Windows[0].FocusedBlockID
+	for _, state := range []string{"working", "blocked", "working", "done", "idle", "working", "error"} {
+		if err := c.TerminalWrite(ctx, sessID, blkID, []byte(state+"\r")); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, 2*time.Second, "Codex "+state, func() bool {
+			st, err := c.TerminalProgramStatus(ctx, sessID, blkID)
+			return err == nil && st != nil && st.State == state && st.ID == "codex" && st.Label == "Codex"
+		})
+	}
+}
+
 func TestTerminalBlockRealPTYAgentAndOSCDetection(t *testing.T) {
 	srv := startTestServer(t, Options{})
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
