@@ -998,7 +998,7 @@ Server, Config & Utility Commands:
   whoami                        Show caller identity, server info, and context
   terminfo <status|show|setup|install>       Inspect or install terminal info
   completion <bash|zsh|fish>    Generate shell completion script
-  skill <status|show|setup|remove>     Manage AI coding agent guide
+  skill <status|show|setup|remove>  Manage agent skills and SessionStart hooks
   version                       Print CLI version and API revision
   help [COMMAND]                Show help for a command
 
@@ -1391,9 +1391,18 @@ Inspect or install the Weft terminal type definition (xterm-256color).
 
 Generate shell completion scripts for bash, zsh, or fish.
 `,
-	"skill": `Usage: weft skill <status|show|setup|remove>
+	"skill": `Usage: weft skill <status|show|setup|remove> [flags]
 
-Display, install, or remove the built-in AI coding agent guide for Weft CLI.
+Install the guide for detected agents and add a SessionStart hook for Claude Code and Codex.
+OpenCode, Pi and Codex share one skill file. Removing it affects all three.
+Use "weft skill show" to read the guide shipped with this CLI.
+
+  --agent NAME          Select claude, codex, opencode or pi (repeatable)
+  --dry-run             Preview changes without writing files
+  --project             Use project skills and Claude settings.local.json (Codex hooks are user-only)
+  --session-naming      Suggest naming sessions on startup (setup only, default off, use =false to disable)
+  --force               Replace a conflicting skill on setup
+  --dir DIR             Manage only DIR/SKILL.md (also WEFT_SKILL_DIR), without hooks
 `,
 	"version": `Usage: weft version [flags]
 

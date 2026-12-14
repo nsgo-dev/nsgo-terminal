@@ -441,11 +441,14 @@ weft completion zsh > "${fpath[1]}/_weft"
 ```
 
 ### `weft skill`
-Display, install, or remove the built-in AI coding agent guide (`show`, `setup`, `remove`).
+Detect agents and install the skill. Claude Code and Codex also get a `SessionStart` hook. Repeat `--agent` to select specific agents. Review and trust the command in Codex with `/hooks`.
 
 ```bash
-weft skill status
-weft skill setup
+weft skill setup --dry-run
+weft skill setup --agent codex --agent claude
+weft skill status --json
+weft skill show
+weft skill remove --dry-run
 ```
 
 ### `weft version`

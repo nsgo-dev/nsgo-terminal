@@ -441,11 +441,14 @@ weft completion zsh > "${fpath[1]}/_weft"
 ```
 
 ### `weft skill`
-显示、安装或移除内置的 AI 编程 Agent Skill 指南（`show`、`setup`、`remove`）。
+检测 Agent 并安装 Skill。Claude Code 和 Codex 还会安装 `SessionStart` Hook。用 `--agent` 选择目标，可重复指定。Codex 用户需在 `/hooks` 中核对并信任命令。
 
 ```bash
-weft skill status
-weft skill setup
+weft skill setup --dry-run
+weft skill setup --agent codex --agent claude
+weft skill status --json
+weft skill show
+weft skill remove --dry-run
 ```
 
 ### `weft version`

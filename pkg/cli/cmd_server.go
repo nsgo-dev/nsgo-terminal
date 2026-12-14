@@ -1262,6 +1262,10 @@ _weft_completions() {
     fi
 
     local cmd="${COMP_WORDS[1]}"
+    if [[ ${cmd} == skill && ${prev} == --agent ]]; then
+        COMPREPLY=( $(compgen -W "claude codex opencode pi" -- "${cur}") )
+        return 0
+    fi
     case "${cmd}" in
         pane)
             COMPREPLY=( $(compgen -W "run exec ls list capture split close new inspect focus types send send-key zoom move swap stream call rename resize ${global_flags}" -- "${cur}") )
@@ -1315,7 +1319,7 @@ _weft_completions() {
             COMPREPLY=( $(compgen -W "bash zsh fish" -- "${cur}") )
             ;;
         skill)
-            COMPREPLY=( $(compgen -W "status show setup remove ${global_flags}" -- "${cur}") )
+            COMPREPLY=( $(compgen -W "status show setup remove --agent --project --dry-run --force --session-naming --dir ${global_flags}" -- "${cur}") )
             ;;
         *)
             COMPREPLY=( $(compgen -W "${global_flags}" -- "${cur}") )
@@ -1425,7 +1429,7 @@ _weft() {
                 hosts) _values 'subcommand' ls list add edit check remove ;;
                 terminfo) _values 'subcommand' status show setup install ;;
                 completion) _values 'shell' bash zsh fish ;;
-                skill) _values 'subcommand' status show setup remove ;;
+                skill) _arguments '--agent[Select agent]:agent:(claude codex opencode pi)' '--project[Use project scope]' '--dry-run[Preview changes]' '--force[Replace conflicting skill]' '--session-naming[Enable session naming]' '--dir[Skill directory]:directory:_files -/' '1:command:(status show setup remove)' ;;
             esac
             ;;
     esac
@@ -1475,6 +1479,10 @@ func generateFishCompletion() string {
 		"completion": {"bash", "zsh", "fish"},
 		"skill":      {"status", "show", "setup", "remove"},
 	}
+	b.WriteString("complete -c weft -n '__fish_seen_subcommand_from skill' -l agent -r -a 'claude codex opencode pi'\n")
+	for _, flag := range []string{"project", "dry-run", "force", "session-naming", "dir"} {
+		fmt.Fprintf(&b, "complete -c weft -n '__fish_seen_subcommand_from skill' -l %s\n", flag)
+	}
 	subMap["tab"] = subMap["window"]
 	keys := make([]string, 0, len(subMap))
 	for k := range subMap {
@@ -1499,7 +1507,7 @@ Use the ` + "`weft`" + ` CLI to manage persistent Weft sessions, tabs (windows),
 
 1. Always pass ` + "`--json`" + ` when parsing output programmatically.
 2. Start by inspecting context with ` + "`weft whoami --json`" + ` and listing workspaces with ` + "`weft ls --json`" + `.
-3. Target resources explicitly via ` + "`-s/--session`" + `, ` + "`-w/--window`" + `, ` + "`-b/--block`" + `, or ` + "`-C/--client`" + `. Inside a Weft PTY, ` + "`$WEFT_BLOCK`" + ` is automatically used as the default target.
+3. Target resources explicitly via ` + "`-s/--session`" + `, ` + "`-w/--window`" + `, ` + "`-b/--block`" + `, or ` + "`-C/--client`" + `. Inside a Weft PTY, ` + "`$WEFT_BLOCK`" + ` is automatically used as the default target. In a shared background process, inherited IDs and weft whoami can describe another pane. Confirm the target with weft session inspect SESSION --json and pass explicit session and block IDs. Ask when multiple targets match.
 4. Prefer ` + "`weft run --wait --json -- <cmd>`" + ` for non-interactive commands so you get deterministic exit status.
 5. For interactive tools (servers, REPLs, TUI debuggers), launch in a split or window and inspect with ` + "`weft capture`" + `, ` + "`weft send`" + `, and ` + "`weft send-key`" + `.
 
@@ -1572,124 +1580,13 @@ If the command fails, the installed Weft version predates the guide. Start with
 ` + "`weft whoami --json`" + `, then use ` + "`weft --help`" + ` and ` + "`weft COMMAND --help`" + `.
 `
 
-func (s *runState) defaultSkillDir() string {
-	if env := s.getenv("WEFT_SKILL_DIR"); env != "" {
-		return env
-	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		return filepath.Join(home, ".agents", "skills", "weft")
-	}
-	return filepath.Join(".agents", "skills", "weft")
-}
-
-func (s *runState) cmdSkill(_ context.Context, args []string) error {
-	sub, rest, err := s.extractLeadingCommand(args)
-	if err != nil {
-		return err
-	}
-	if sub == "" || s.global.Help {
-		s.printCommandHelp("skill", nil)
-		return nil
-	}
-
-	var dirOverride string
-	parsed, err := s.parseCommandFlags(rest, []flagDef{
-		{name: "dir", kind: flagString, onString: func(v string) { dirOverride = v }},
-	})
-	if err != nil {
-		return err
-	}
-	if s.global.Help {
-		s.printCommandHelp("skill", nil)
-		return nil
-	}
-	if len(parsed.positionals) > 0 {
-		return errUsage("skill %s takes no positional arguments", sub)
-	}
-
-	switch sub {
-	case "show":
-		if s.global.JSON {
-			return s.writeJSON(map[string]any{"guide": weftAgentSkillGuide})
-		}
-		fmt.Fprint(s.stdout, weftAgentSkillGuide)
-		return nil
-
-	case "status":
-		dir := dirOverride
-		if dir == "" {
-			dir = s.defaultSkillDir()
-		}
-		path := filepath.Join(dir, "SKILL.md")
-		content, err := os.ReadFile(path)
-		status := "current"
-		switch {
-		case os.IsNotExist(err):
-			status = "missing"
-		case err != nil:
-			return err
-		case string(content) != weftSkillStub:
-			status = "outdated"
-		}
-		if s.global.JSON {
-			return s.writeJSON(map[string]any{"path": path, "status": status})
-		}
-		fmt.Fprintf(s.stdout, "%s  %s\n", status, path)
-		return nil
-
-	case "setup":
-		dir := dirOverride
-		if dir == "" {
-			dir = s.defaultSkillDir()
-		}
-		skillFile := filepath.Join(dir, "SKILL.md")
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return fmt.Errorf("create skill directory %q: %w", dir, err)
-		}
-		if err := os.WriteFile(skillFile, []byte(weftSkillStub), 0o644); err != nil {
-			return fmt.Errorf("write skill file %q: %w", skillFile, err)
-		}
-		if s.global.JSON {
-			return s.writeJSON(map[string]any{"installed": true, "path": skillFile})
-		}
-		fmt.Fprintf(s.stdout, "installed Weft skill stub at %s\n", skillFile)
-		return nil
-
-	case "remove", "rm":
-		dir := dirOverride
-		if dir == "" {
-			dir = s.defaultSkillDir()
-		}
-		skillFile := filepath.Join(dir, "SKILL.md")
-		existed := true
-		if err := os.Remove(skillFile); err != nil {
-			if os.IsNotExist(err) {
-				existed = false
-			} else {
-				return fmt.Errorf("remove skill file %q: %w", skillFile, err)
-			}
-		}
-		// Remove directory if empty.
-		_ = os.Remove(dir)
-		if s.global.JSON {
-			return s.writeJSON(map[string]any{"removed": existed, "path": skillFile})
-		}
-		if existed {
-			fmt.Fprintf(s.stdout, "removed Weft skill stub at %s\n", skillFile)
-		} else {
-			fmt.Fprintf(s.stdout, "no Weft skill stub found at %s\n", skillFile)
-		}
-		return nil
-
-	default:
-		return errUsage("unknown skill subcommand %q (expected status, show, setup, remove)", sub)
-	}
-}
-
 func (s *runState) cmdInternal(_ context.Context, args []string) error {
 	sub, rest, err := s.extractLeadingCommand(args)
 	if err != nil {
 		return err
+	}
+	if sub == "session-start" {
+		return s.cmdSessionStart(rest)
 	}
 	if _, err := s.parseCommandFlags(rest, nil); err != nil {
 		return err
