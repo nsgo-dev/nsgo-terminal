@@ -76,7 +76,7 @@ case "$target" in
     unzip -q "$file" -d "$work/ios"
     app="$work/ios/Payload/Weft.app"
     test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = dev.nsgo.weft
-    lipo -verify_arch arm64 "$app/Weft"
+    lipo "$app/Weft" -verify_arch arm64
     if [[ -n "${WEFT_IOS_PROFILE:-}" ]]; then
       test -s "$app/embedded.mobileprovision"
       codesign --verify --deep --strict "$app"
