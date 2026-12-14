@@ -15,6 +15,7 @@ if [[ -n "$version" && ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
 fi
 
 work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/weft-client.XXXXXXXX")
+[[ "$work" = /* ]] || work="$PWD/$work"
 trap 'rm -rf "$work"' EXIT
 args=(-target "$target" -channel none -open=false -output "$work/dist" -build-number "${GITHUB_RUN_NUMBER:-1}")
 if [[ -n "$version" ]]; then
@@ -23,7 +24,9 @@ fi
 case "$target" in
   android_arm64)
     if [[ -n "${WEFT_ANDROID_KEYSTORE:-}" ]]; then
-      args+=(-keystore "$WEFT_ANDROID_KEYSTORE")
+      keystore=$WEFT_ANDROID_KEYSTORE
+      [[ "$keystore" = /* ]] || keystore="$PWD/$keystore"
+      args+=(-keystore "$keystore")
       if [[ -n "${WEFT_ANDROID_KEY_ALIAS:-}" ]]; then
         args+=(-key-alias "$WEFT_ANDROID_KEY_ALIAS")
       fi
@@ -31,7 +34,9 @@ case "$target" in
     ;;
   ios)
     if [[ -n "${WEFT_IOS_PROFILE:-}" ]]; then
-      args+=(-profile "$WEFT_IOS_PROFILE")
+      profile=$WEFT_IOS_PROFILE
+      [[ "$profile" = /* ]] || profile="$PWD/$profile"
+      args+=(-profile "$profile")
     fi
     ;;
 esac
@@ -64,7 +69,11 @@ case "$target" in
     fi
     signer=${tools[${#tools[@]}-1]}
     "$signer" verify --verbose "$file"
-    "${signer%/*}/aapt" dump badging "$file" > "$work/badging"
+    aapt="${signer%/*}/aapt"
+    if [[ ! -x "$aapt" ]]; then
+      aapt="${signer%/*}/aapt2"
+    fi
+    "$aapt" dump badging "$file" > "$work/badging"
     grep -Fq "package: name='dev.nsgo.weft'" "$work/badging"
     if [[ -z "${WEFT_ANDROID_KEYSTORE:-}" ]]; then
       name=${name%.apk}-debug-signed.apk

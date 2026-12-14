@@ -23,6 +23,21 @@
 
 ## 安装
 
+### 发布包
+
+下一个带标签的发布版本将包含以下产物及 SHA256 校验文件。移动端与浏览器客户端连接至已有的 Weft 服务端。
+
+| 平台 | 发布产物 | 本地构建 |
+| --- | --- | --- |
+| macOS | DMG 与 CLI（arm64、x64） | `make build-macos` |
+| Windows | 安装包与 CLI（x64、arm64） | `make build-windows` |
+| Linux | 桌面安装包与 CLI（x64、arm64） | `make build-linux` |
+| Android | arm64 APK | `make build-android` |
+| iOS | arm64 真机 IPA | `make build-ios` |
+| Web/WASM | 可通过 HTTP(S) 托管的静态客户端 ZIP | `make build-web` |
+
+本地桌面端构建目标对应各平台的默认架构。如需构建 iOS 模拟器版本，请在 `apps/terminal` 目录下运行 `go tool nsgo build -target ios_simulator`。所有 iOS 目标均需配备 Xcode 的 Mac。
+
 ### 预编译 CLI（macOS / Linux）
 
 ```sh
@@ -96,6 +111,13 @@ make test-all       # 四平台零 cgo go vet + -race 包/CLI 测试 + NSGo 无�
 make test-macos     # 原生 macOS 视觉与交互验收测试
 make website        # 构建并类型检查双语官网
 ```
+
+### CI 与发布签名
+
+Pull Request 会构建全部六个客户端。CI 会运行桌面端测试、浏览器启动测试与 iPhone 模拟器测试，并校验 Android APK 的签名、包名与原生动态库。发布签名密钥仅在发布工作流中使用。
+
+- Android 使用 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`，并可选配置 `ANDROID_KEY_PASSWORD` 指定独立密钥密码。未配置 keystore 时，APK 会标记为 `-debug-signed.apk` 并使用临时密钥；跨不同密钥更新需先卸载旧版本，这会清除本地数据。
+- iOS 使用对应 `dev.nsgo.weft` 的 `IOS_PROVISIONING_PROFILE_BASE64`，以及 `IOS_DISTRIBUTION_P12` 和 `IOS_DISTRIBUTION_P12_PASSWORD`。未配置描述文件时，产物会标记为 `-unsigned.ipa`，安装到真机前需自行签名。
 
 ## 许可证
 
