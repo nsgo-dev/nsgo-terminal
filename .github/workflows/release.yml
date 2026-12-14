@@ -275,7 +275,7 @@ jobs:
           VERSION="${INPUT_TAG:-${GITHUB_REF_NAME}}"
           COMMIT="${GITHUB_SHA::12}"
           BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          for spec in "linux amd64 '' tar.gz" "linux arm64 '' tar.gz" "windows amd64 .exe zip"; do
+          for spec in "linux amd64 '' tar.gz" "linux arm64 '' tar.gz" "windows amd64 .exe zip" "windows arm64 .exe zip"; do
             read -r goos goarch ext archive <<< "$spec"
             ext="${ext//\'/}"
             stage="$RUNNER_TEMP/cli-${goos}-${goarch}"
@@ -300,9 +300,101 @@ jobs:
           path: ${{ runner.temp }}/out/*
           if-no-files-found: error
 
+  clients:
+    name: Package ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Android, target: android_arm64, runner: ubuntu-latest }
+          - { name: iOS, target: ios, runner: macos-15 }
+          - { name: Web/WASM, target: web, runner: ubuntu-latest }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+      - name: Read release version
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          tag="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          version="${tag#v}"
+          if [[ "$GITHUB_REF" != refs/tags/* && -z "$INPUT_TAG" ]]; then
+            version=0.1.0
+          fi
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Expected vMAJOR.MINOR.PATCH"; exit 1; }
+          echo "APP_VERSION=$version" >> "$GITHUB_ENV"
+      - name: Package Android APK
+        if: matrix.target == 'android_arm64'
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          NSGO_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          NSGO_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD }}
+          WEFT_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          if [[ -n "$KEYSTORE" ]]; then
+            umask 077
+            export WEFT_ANDROID_KEYSTORE="$RUNNER_TEMP/weft.keystore"
+            trap 'rm -f "$WEFT_ANDROID_KEYSTORE"' EXIT
+            printf '%s' "$KEYSTORE" | base64 --decode > "$WEFT_ANDROID_KEYSTORE"
+          elif [[ -n "$NSGO_KEYSTORE_PASSWORD$NSGO_KEY_PASSWORD$WEFT_ANDROID_KEY_ALIAS" ]]; then
+            echo "::error::Android signing settings are incomplete. Set ANDROID_KEYSTORE_BASE64."
+            exit 1
+          else
+            echo "::warning::Publishing a debug-signed APK. Its key changes between builds."
+          fi
+          unset KEYSTORE
+          scripts/build-client.sh android_arm64 "$RUNNER_TEMP/out" "$APP_VERSION"
+      - name: Package iOS IPA
+        if: matrix.target == 'ios'
+        env:
+          PROFILE: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+          CERTIFICATE: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 && secrets.IOS_DISTRIBUTION_P12 || '' }}
+          CERTIFICATE_PASSWORD: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 && secrets.IOS_DISTRIBUTION_P12_PASSWORD || '' }}
+        run: |
+          if [[ -n "$PROFILE" ]]; then
+            umask 077
+            keychain="$RUNNER_TEMP/weft-ios.keychain-db"
+            p12="$RUNNER_TEMP/ios.p12"
+            export WEFT_IOS_PROFILE="$RUNNER_TEMP/weft.mobileprovision"
+            cleanup() {
+              rm -f "$p12" "$WEFT_IOS_PROFILE"
+              security delete-keychain "$keychain" || true
+            }
+            trap cleanup EXIT
+            printf '%s' "$PROFILE" | base64 --decode > "$WEFT_IOS_PROFILE"
+            printf '%s' "${CERTIFICATE:?Set IOS_DISTRIBUTION_P12}" | base64 --decode > "$p12"
+            password="$(openssl rand -base64 24)"
+            security create-keychain -p "$password" "$keychain"
+            security unlock-keychain -p "$password" "$keychain"
+            security import "$p12" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+            security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+            security list-keychains -d user -s "$keychain"
+          else
+            echo "::warning::Publishing an unsigned IPA. Sign it before installing on devices."
+          fi
+          unset PROFILE CERTIFICATE CERTIFICATE_PASSWORD
+          scripts/build-client.sh ios "$RUNNER_TEMP/out" "$APP_VERSION"
+      - name: Package Web/WASM site
+        if: matrix.target == 'web'
+        run: scripts/build-client.sh web "$RUNNER_TEMP/out" "$APP_VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: ${{ runner.temp }}/out/*
+          if-no-files-found: error
+
   publish:
     name: Publish GitHub Release
-    needs: [macos, linux-and-windows]
+    needs: [macos, linux-and-windows, clients]
     if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
     runs-on: ubuntu-latest
     permissions:
@@ -318,7 +410,7 @@ jobs:
         working-directory: release-assets
         run: |
           rm -f SHA256SUMS.txt
-          sha256sum * > SHA256SUMS.txt
+          sha256sum -- * > SHA256SUMS.txt
           cat SHA256SUMS.txt
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v2
