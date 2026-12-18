@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -930,5 +931,37 @@ func TestBlockClosePrunesEmptyWindow(t *testing.T) {
 	}
 	if len(sv.Windows) != 1 || sv.Windows[0].WindowID != win1ID || sv.ActiveWindowID != win1ID {
 		t.Fatalf("expected empty win2 pruned and focus returned to win1 (%s), got %+v", win1ID, sv)
+	}
+}
+
+func TestTerminalBlockReportsRefusedInput(t *testing.T) {
+	b, err := NewTerminalBlock(TerminalBlockOptions{
+		BlockID: "block:refused",
+		Command: []string{"/bin/sh", "-c", "exec sleep 600"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := b.HandleMethod(ctx, nil, "", "write", map[string]any{"text": "ok"}); err != nil {
+		t.Fatalf("write to a live terminal: %v", err)
+	}
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// A closed terminal refuses input, and every input path reports it.
+	if b.WriteInput([]byte("x")) || b.Paste("x") {
+		t.Fatal("closed terminal accepted input")
+	}
+	for _, method := range []string{"write", "send_key"} {
+		_, err := b.HandleMethod(ctx, nil, "", method, map[string]any{"text": "x", "key": "enter"})
+		var rpcErr *protocol.RPCError
+		if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.ErrCodeConflict {
+			t.Fatalf("%s after close: got %v, want a %s error", method, err, protocol.ErrCodeConflict)
+		}
+	}
+	if _, _, err := b.QueuePrompt("hello", "test", true); err == nil {
+		t.Fatal("QueuePrompt after close reported success")
 	}
 }

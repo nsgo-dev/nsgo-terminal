@@ -315,7 +315,7 @@ func TestNarrowMobileViewportLayout(t *testing.T) {
 	a.Find("id:weft-root")
 	a.Find("id:mobile-shell")
 	a.Find("id:mobile-tabbar")
-	if got := store.MobileTab.Get(); got != "devices" {
+	if got := readGraph(a, store, store.MobileTab.Get); got != "devices" {
 		t.Fatalf("expected unpaired phone to land on devices tab, got %q", got)
 	}
 	a.Find("id:mobile-scan-qr")
@@ -325,13 +325,13 @@ func TestNarrowMobileViewportLayout(t *testing.T) {
 	a.Press("id:mobile-tab-sessions")
 	a.Find("id:mobile-new-session")
 	a.Press("id:mobile-new-session")
-	if len(store.Sessions) != 2 {
-		t.Fatalf("expected 2 sessions after mobile new session, got %d", len(store.Sessions))
+	if n := readGraph(a, store, func() int { return len(store.Sessions) }); n != 2 {
+		t.Fatalf("expected 2 sessions after mobile new session, got %d", n)
 	}
 
 	// Tap a tab row to jump into Terminal view.
 	a.Press("id:mobile-session-0-tab-0")
-	if got := store.MobileTab.Get(); got != "terminal" {
+	if got := readGraph(a, store, store.MobileTab.Get); got != "terminal" {
 		t.Fatalf("expected terminal tab after selecting window, got %q", got)
 	}
 	a.Find("id:terminal-active")
@@ -460,8 +460,7 @@ func TestVisualAcceptanceDesktop(t *testing.T) {
 		store.Dispatch("pane.split", map[string]any{"direction": "down"})
 	})
 	a.Advance(300 * time.Millisecond)
-	win := store.ActiveWindow()
-	blocks := win.Layout.Tiled.Tree.BlockOrder()
+	blocks := readGraph(a, store, func() []string { return store.ActiveWindow().Layout.Tiled.Tree.BlockOrder() })
 	prog := 0.72
 	scopeRun(a, store, func() {
 		store.Blocks[blocks[0]].Terminal.Feed([]byte("\x1b[1;34m~/workspace/weft\x1b[0m $ go test ./...\r\nok  \tgithub.com/nsgo-dev/weft-app/pkg/protocol\t0.12s\r\nok  \tgithub.com/nsgo-dev/weft-app/pkg/layout\t0.04s\r\n"))
@@ -1188,6 +1187,14 @@ func scopeRun(a *nsgotest.App, store *state.Store, fn func()) {
 			return false
 		}
 	})
+}
+
+// readGraph returns fn's result read on the store's engine goroutine, which on a
+// native target is not the test goroutine.
+func readGraph[T any](a *nsgotest.App, store *state.Store, fn func() T) T {
+	var v T
+	scopeRun(a, store, func() { v = fn() })
+	return v
 }
 
 // Attach method-like call helper via package-local wrapper type is avoided; call scopeRun directly.

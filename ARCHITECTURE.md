@@ -1,37 +1,63 @@
-# Architecture
+# Weft architecture
 
-## Overview
+Weft is a terminal multiplexer split into a persistent server that owns every PTY and layout, and thin clients that render or script it. The server, CLI, transports and the [NSGo](https://github.com/nsgo-dev/nsgo) GUI all live in one pure-Go module, so the same code runs on desktop, mobile and Web/WASM.
 
-Weft is split into a persistent server (`pkg/server`), a multi-transport client (`pkg/client`), a scriptable CLI (`pkg/cli`, `cmd/weft`), and a cross-platform native GUI (`apps/terminal`) built with [NSGo](https://github.com/nsgo-dev/nsgo).
-
-```
-+-----------------------------+     +------------------------------+
-|  apps/terminal (NSGo GUI)   |     |       cmd/weft (CLI)         |
-|  macOS / Win / Linux / iOS  |     |  34 commands, JSON, scripts  |
-|  Android arm64 / Web WASM   |     |                              |
-+--------------+--------------+     +--------------+---------------+
-               |  MirrorConn (VT frames)           | JSON-RPC / Data
-               |  + JSON-RPC + Events              | Streams
-               v                                   v
-+------------------------------------------------------------------+
-|                   pkg/client (Multi-Transport)                   |
-|           Unix Socket  |  TCP  |  WebSocket  |  SSH              |
-+---------------------------------+--------------------------------+
-                                  |
-                                  v
-+------------------------------------------------------------------+
-|                  pkg/server (Persistent Daemon)                  |
-|  Sessions -> Windows -> Tiled Tree / Floating Layers -> Blocks   |
-|  base/terminal.Terminal + Mirror  |  pkg/osc  |  pkg/config Lua  |
-|  Block Creators: weft.terminal.shell, weft.fs, weft.tunnel.*     |
-+------------------------------------------------------------------+
+```text
+apps/terminal (NSGo GUI)          cmd/weft (CLI)
+        |  JSON-RPC + mirror frames     |  JSON-RPC + data streams
+        v                               v
+            pkg/client: Unix | TCP | WebSocket | SSH stdio
+                              |
+                              v
+  pkg/server: sessions -> windows -> split tree / floating layers -> blocks
+              base/terminal.Terminal + Mirror, pkg/osc, pkg/agent, pkg/config
 ```
 
-## Key Subsystems
+## Code map
 
-1. **`pkg/protocol`**: Defines Weft resource IDs (`session:`, `window:`, `layer:`, `block:`, `client:`, `host:`, `ticket:` using UUIDv7), NDJSON/WebSocket JSON-RPC envelopes, and length-prefixed binary frames (`weft.terminal.mirror.v1` and `weft.data.bytes.v1`).
-2. **`pkg/layout`**: Pure-Go binary split-tree and floating-layer layout engine supporting aspect-ratio auto splits, nearest-neighbor directional focus, path-addressed interactive divider resizing, recursive leaf-weighted balancing, zoom, swap, move, and Z-ordered floating layers.
-3. **`pkg/osc`**: Chunk-safe streaming escape parser extracting OSC 7501 (agent status), OSC 7577 (resume records), OSC 9/777 (notifications), OSC 7 (working directory), and OSC 0/2 (titles) across arbitrary PTY chunk boundaries.
-4. **`pkg/config`**: Sandboxed Lua 5.1 engine (`gopher-lua`) executing `init.lua`, tracking `file:line` source locations, SHA-256 hashes, generations, custom Lua actions (`weft.action`, `weft.call`, `weft.client.queue`), and driving a thread-safe modal/chord `Matcher` with HUD hints.
-5. **`pkg/server`**: Manages persistent headless `base/terminal.Terminal` instances, fans out `Mirror.Frame()` updates to connected clients, negotiates block ownership & resizing, exposes 50+ JSON-RPC methods, and serves Unix, TCP, WebSocket, and SSH stdio transports.
-6. **`apps/terminal`**: Native NSGo UI wrapping `ui/terminal.View` with a collapsible Sessions/Activity sidebar, tab bar, interactive split-pane workspace, floating layers, Find bar, Vim Copy Mode, Command Palette, Ghostty theme Settings, and Key Sequence Hints HUD.
+| Path | Responsibility |
+| --- | --- |
+| `pkg/protocol` | Resource IDs, JSON-RPC envelopes and binary mirror/data frames shared by server and clients |
+| `pkg/layout` | Split-tree and floating-layer geometry, focus and resizing, with no I/O |
+| `pkg/osc` | Chunk-safe parser for Weft's OSC extensions (status, resume records, notifications, CWD, titles) |
+| `pkg/agent` | Coding-agent detection and hook installation for Claude Code, Codex CLI and Gemini CLI |
+| `pkg/shellint` | Shell integration injected into zsh, bash and fish |
+| `pkg/sysinfo` | Git branch state and listening-port inspection for panes |
+| `pkg/config` | Sandboxed Lua 5.1 `init.lua`, keymap matcher, recipes and config import |
+| `pkg/server` | The daemon: PTYs, block creators, JSON-RPC methods, events, pairing and workspace snapshots |
+| `pkg/client` | Transports and `MirrorConn`, which feeds server frames into `base/terminal` |
+| `pkg/cli`, `cmd/weft` | The `weft` CLI and the headless server binary |
+| `apps/terminal` | NSGo app for desktop, mobile and Web; `internal/state` holds the store and backends |
+| `apps/website` | Project website (TanStack Start, Solid, Bun) |
+| `docs/public/{en,zh}` | User guides, mirrored in English and Chinese |
+
+## Boundaries
+
+- The server owns all terminal and layout state. Clients render mirror frames and send RPCs; they never own a PTY when connected to a server.
+- `pkg/layout`, `pkg/protocol` and `pkg/osc` stay free of I/O and platform code so every target, including WASM, can use them.
+- Everything compiles with `CGO_ENABLED=0` for macOS, Windows, Linux, Android arm64 and `js/wasm`. Platform code uses build tags, as in `apps/terminal/launch_*.go`.
+- Lua configuration runs sandboxed. A GUI client refuses UI actions sent by other clients unless the user enables `allow_remote_control`.
+- Release signing secrets are used only in `.github/workflows/release.yml`; pull request CI builds unsigned.
+
+## Core flows
+
+**Attach.** The desktop app connects to the local socket. When no server answers, it starts a detached `weft` daemon if the CLI is installed, and an in-process server otherwise, so quitting the app keeps sessions alive whenever possible. Mobile and Web clients connect over WebSocket with a per-device token issued by QR pairing. `--standalone` and `--demo` run local PTYs without a server.
+
+**Terminal output.** The server feeds PTY output into a headless `base/terminal.Terminal`, scans it with `pkg/osc` and `pkg/agent` for status, and fans `Mirror` frames out to every attached client. Each client renders those frames through `MirrorConn`.
+
+**Agent prompts.** Agent status comes from hooks, OSC 7501 or output detection. Prompts sent with `weft send --submit` wait in the block's FIFO queue and are delivered when the agent becomes idle.
+
+## Data and state
+
+| State | Location | Writer |
+| --- | --- | --- |
+| Server socket | `WEFT_SOCKET`, else `<UserCacheDir>/weft/server.sock` | `pkg/server` |
+| Workspace snapshot and paired devices | Beside the socket (`sessions.json`, `paired_devices.json`) | `pkg/server` |
+| Configuration | `WEFT_CONFIG`, else `~/.config/weft/init.lua` (`%AppData%\weft` on Windows) | The user; `weft import --apply` |
+| Remote hosts | `hosts.list` in the same `weft` config directory (`WEFT_HOSTS_FILE` overrides) | `weft hosts` |
+
+## Verification
+
+`make test-all` vets every package for macOS, Linux, Windows and WASM, runs race tests and runs the headless NSGo UI tests. `make test-macos` runs the visual acceptance suite on a real macOS window. Pull request CI builds all six clients and runs desktop, browser and iPhone simulator boot tests.
+
+Release builds sign Android with `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and optional `ANDROID_KEY_PASSWORD`. iOS uses `IOS_PROVISIONING_PROFILE_BASE64`, `IOS_DISTRIBUTION_P12` and `IOS_DISTRIBUTION_P12_PASSWORD`. Without them, artifacts are marked `-debug-signed.apk` or `-unsigned.ipa`.

@@ -20,3 +20,6 @@ apps/website/.tanstack/
 *.swp
 *.log
 coverage.out
+._*
+Thumbs.db
+desktop.ini
