@@ -460,8 +460,7 @@ func TestVisualAcceptanceDesktop(t *testing.T) {
 		store.Dispatch("pane.split", map[string]any{"direction": "down"})
 	})
 	a.Advance(300 * time.Millisecond)
-	win := store.ActiveWindow()
-	blocks := win.Layout.Tiled.Tree.BlockOrder()
+	blocks := readGraph(a, store, func() []string { return store.ActiveWindow().Layout.Tiled.Tree.BlockOrder() })
 	prog := 0.72
 	scopeRun(a, store, func() {
 		store.Blocks[blocks[0]].Terminal.Feed([]byte("\x1b[1;34m~/workspace/weft\x1b[0m $ go test ./...\r\nok  \tgithub.com/nsgo-dev/weft-app/pkg/protocol\t0.12s\r\nok  \tgithub.com/nsgo-dev/weft-app/pkg/layout\t0.04s\r\n"))
