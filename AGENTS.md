@@ -1,22 +1,28 @@
-# Weft (NSGo Terminal Multiplexer)
+# Weft
 
-A cross-platform, server-client terminal emulator and persistent multiplexer built with [NSGo](https://github.com/nsgo-dev/nsgo) and `libghostty-vt`.
+Weft is a persistent server-client terminal multiplexer built with NSGo. Read [ARCHITECTURE.md](ARCHITECTURE.md) before coding.
 
-## Monorepo Layout
+## Principles
 
-- `pkg/protocol` — JSON-RPC control protocol, framed binary data/mirror streams, and Weft schema types.
-- `pkg/layout` — Binary split-tree and floating-layer layout engine.
-- `pkg/osc` — Streaming parser for Weft OSC extensions (OSC 7501 Program Status, OSC 7577 Resume Records, OSC 9/777 Notifications, OSC 7 CWD, OSC 0/2 Title).
-- `pkg/config` — Lua 5.1 configuration & action scripting engine (`init.lua`, `weft.bind`, `weft.unbind`, `weft.mode`, `weft.action`, `weft.call`, `weft.client.queue`).
-- `pkg/server` — Persistent Weft server daemon (Unix socket, TCP, WebSocket, PTY + `base/terminal.Mirror`, block creators, event pub/sub, tunnels, filesystem transfer, undo close, focus history).
-- `pkg/client` — Multi-transport client (Unix, TCP, WebSocket, SSH) and `MirrorConn` adapter for `base/terminal.Options.Conn`.
-- `pkg/cli` & `cmd/weft` — Complete Weft CLI and headless server binary.
-- `apps/terminal` — Native cross-platform NSGo GUI app (macOS, Linux, Windows, iOS, Android, Web/WASM).
-- `apps/website` — Official website built with `nsgo-website` (TanStack Start + Solid + Bun).
-- `docs/public/{en,zh}` — Bilingual user and developer documentation.
+- Stay pure Go with zero cgo across macOS, Windows, Linux, Android arm64 and Web/WASM.
+- Never touch the user's live server socket (`<UserCacheDir>/weft/server.sock`, such as `~/Library/Caches/weft/server.sock` on macOS) in tests or experiments. Isolate with `--socket`, `WEFT_SOCKET` and temporary directories.
+- Report NSGo framework bugs or missing capabilities to `nsgo-dev/nsgo`, fix them upstream and update `go.mod`, instead of working around them here.
 
-## Rules
+## Working with the user
 
-- Stay pure Go with zero cgo across macOS, Windows, Linux, Android arm64, and Web/WASM.
-- Never touch or collide with a user's live `~/Library/Application Support/weft/server.sock` during tests; isolate via `--socket` / `WEFT_SOCKET` / temp dirs.
-- Report any NSGo framework bugs or missing capabilities to `nsgo-dev/nsgo`, implement & merge upstream fixes, and update `go.mod`.
+- A request to prepare a release or edit documents does not authorize tagging or publishing; only an explicit request to publish a named version does.
+
+## Verification
+
+Run the commands in [README Development](README.md#development); `make test-all` is the baseline before handing off. Run `make test-macos` when a change affects how the desktop app looks.
+
+## Documentation
+
+- Update a document only when a fact its reader needs changes, and repair documents you touch instead of only appending.
+- Write only what code and comments cannot show: purpose, boundaries and reasons, not names, fields, defaults or step-by-step behavior. Avoid labels that restate a heading or value.
+- Keep each document within its budget (README 16 KiB, ARCHITECTURE.md 12 KiB, AGENTS.md 4 KiB) and trim it before handing off when it is over.
+- Record user-visible outcomes as one-sentence bullets (≤120 characters, with references such as `(#12 by @alice)`) in a kebab-case fragment under `changelog.d/`, never directly in `CHANGELOG.md`.
+- Group related PRs into one fragment. At release time, rewrite `CHANGELOG.md` from the fragments as one flat release section.
+- Keep `README.md` and `docs/readme/README.zh-CN.md` equivalent, and `docs/public/en` and `docs/public/zh` page for page. Everything else, including code comments, is English.
+- Do not keep roadmap files; track planned work in GitHub Issues.
+- Keep documentation on the code branch and reconcile it during merges.
