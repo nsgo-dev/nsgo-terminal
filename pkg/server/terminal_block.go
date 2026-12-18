@@ -415,17 +415,23 @@ func (b *TerminalBlock) QueuePrompt(text, source string, submitNow bool) (status
 	}
 	b.mu.Unlock()
 
-	b.sendSubmittedPrompt(text)
+	if !b.sendSubmittedPrompt(text) {
+		return "", b.QueuedPromptCount(), errInputRefused
+	}
 	return "sent", b.QueuedPromptCount(), nil
 }
 
-func (b *TerminalBlock) sendSubmittedPrompt(text string) {
+// sendSubmittedPrompt types text followed by Enter and reports whether the
+// terminal accepted the text.
+func (b *TerminalBlock) sendSubmittedPrompt(text string) bool {
 	if strings.Contains(text, "\n") {
-		b.Paste(text)
+		if !b.Paste(text) {
+			return false
+		}
 		b.WriteInput([]byte("\r"))
-		return
+		return true
 	}
-	b.WriteInput([]byte(text + "\r"))
+	return b.WriteInput([]byte(text + "\r"))
 }
 
 func (b *TerminalBlock) flushPromptQueueIfReady() {
@@ -440,10 +446,18 @@ func (b *TerminalBlock) flushPromptQueueIfReady() {
 	}
 	next := b.promptQueue[0]
 	b.promptQueue = append([]protocol.QueuedPrompt(nil), b.promptQueue[1:]...)
-	rem := len(b.promptQueue)
 	b.mu.Unlock()
 
-	b.sendSubmittedPrompt(next.Text)
+	if !b.sendSubmittedPrompt(next.Text) {
+		// Keep the prompt at the head of the queue for the next flush.
+		b.mu.Lock()
+		b.promptQueue = append([]protocol.QueuedPrompt{next}, b.promptQueue...)
+		b.mu.Unlock()
+		return
+	}
+	b.mu.Lock()
+	rem := len(b.promptQueue)
+	b.mu.Unlock()
 	b.emit("block.queue_changed", map[string]any{"count": rem, "flushed_id": next.ID})
 }
 
@@ -504,7 +518,9 @@ func (b *TerminalBlock) ExecInPane(ctx context.Context, command string, timeout 
 	waker := b.registerWaker()
 	defer b.unregisterWaker(waker)
 
-	b.WriteInput([]byte(wrapped))
+	if !b.WriteInput([]byte(wrapped)) {
+		return "", 1, errInputRefused
+	}
 
 	endRe := regexp.MustCompile(regexp.QuoteMeta(endPrefix) + `(\d+)__`)
 	ticker := time.NewTicker(40 * time.Millisecond)
@@ -769,26 +785,40 @@ func (b *TerminalBlock) Command() []string {
 	return append([]string(nil), b.command...)
 }
 
-func (b *TerminalBlock) WriteInput(data []byte) {
+// errInputRefused reports that the terminal refused input because its input
+// queue is full or it has closed.
+var errInputRefused = protocol.NewRPCError(protocol.ErrCodeConflict, "terminal refused input: its input queue is full or it has closed", nil)
+
+// WriteInput sends data to the program as if typed and reports whether the
+// terminal accepted it; it refuses data while its input queue is full or after
+// it closes.
+func (b *TerminalBlock) WriteInput(data []byte) bool {
 	if len(data) == 0 || b.term == nil {
-		return
+		return true
+	}
+	if !b.term.Send(data) {
+		return false
 	}
 	if b.detector != nil {
 		b.detector.FeedInput(data)
 	}
-	b.term.Send(data)
 	b.signalWakers()
+	return true
 }
 
-func (b *TerminalBlock) Paste(text string) {
+// Paste pastes text into the program and reports whether the terminal accepted it.
+func (b *TerminalBlock) Paste(text string) bool {
 	if b.term == nil {
-		return
+		return true
+	}
+	if !b.term.Paste(text) {
+		return false
 	}
 	if b.detector != nil && len(text) > 0 {
 		b.detector.FeedInput([]byte(text))
 	}
-	b.term.Paste(text)
 	b.signalWakers()
+	return true
 }
 
 // ResizeFromClient negotiates terminal resize with ownership awareness.
@@ -1098,17 +1128,23 @@ func (b *TerminalBlock) HandleEvent(_ context.Context, _ *Server, clientID, even
 		if len(seq) == 0 {
 			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidArgument, fmt.Sprintf("unsupported key %q", key), nil)
 		}
-		b.WriteInput(seq)
+		if !b.WriteInput(seq) {
+			return nil, errInputRefused
+		}
 		return map[string]any{"ok": true}, nil
 	case "input", "write", "text":
 		raw, err := decodeWriteData(data)
 		if err != nil {
 			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidArgument, err.Error(), nil)
 		}
-		b.WriteInput(raw)
+		if !b.WriteInput(raw) {
+			return nil, errInputRefused
+		}
 		return map[string]any{"ok": true, "bytes": len(raw)}, nil
 	case "paste":
-		b.Paste(stringArg(data, "text"))
+		if !b.Paste(stringArg(data, "text")) {
+			return nil, errInputRefused
+		}
 		return map[string]any{"ok": true}, nil
 	case "resize":
 		cols := intArg(data, "cols")
@@ -1136,7 +1172,9 @@ func (b *TerminalBlock) HandleMethod(ctx context.Context, srv *Server, clientID,
 		if err != nil {
 			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidArgument, err.Error(), nil)
 		}
-		b.WriteInput(data)
+		if !b.WriteInput(data) {
+			return nil, errInputRefused
+		}
 		return map[string]any{"ok": true, "bytes": len(data)}, nil
 
 	case "send_key":
@@ -1148,7 +1186,9 @@ func (b *TerminalBlock) HandleMethod(ctx context.Context, srv *Server, clientID,
 		if len(seq) == 0 {
 			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidArgument, fmt.Sprintf("unsupported key %q", key), nil)
 		}
-		b.WriteInput(seq)
+		if !b.WriteInput(seq) {
+			return nil, errInputRefused
+		}
 		return map[string]any{"ok": true}, nil
 
 	case "format":
