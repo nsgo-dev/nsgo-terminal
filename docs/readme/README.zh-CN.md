@@ -93,6 +93,10 @@ make website        # 类型检查并构建官网
 
 修改代码前请先阅读 [ARCHITECTURE.md](../../ARCHITECTURE.md)，项目规则见 [AGENTS.md](../../AGENTS.md)。
 
+## 赞助
+
+<a href="https://blacksmith.sh"><img src="../../.github/sponsors/blacksmith-powered-wob.png" alt="CI powered by Blacksmith" width="300"></a>
+
 ## 许可证
 
 Weft 基于 [MIT 许可证](../../LICENSE) 发布。
