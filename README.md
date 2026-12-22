@@ -93,6 +93,10 @@ Run the app from source with `go tool nsgo dev` in `apps/terminal`. Build a plat
 
 Read [ARCHITECTURE.md](ARCHITECTURE.md) before changing code, and [AGENTS.md](AGENTS.md) for project rules.
 
+## Sponsors
+
+<a href="https://blacksmith.sh"><img src=".github/sponsors/blacksmith-powered-wob.png" alt="CI powered by Blacksmith" width="300"></a>
+
 ## License
 
 Weft is released under the [MIT License](LICENSE).
