@@ -519,6 +519,9 @@ func (v View) renderHeader(cx *core.Scope, blk *state.BlockState, isFocused func
 					core.Text{
 						ContentFunc: func() string {
 							store.StatusRev.Get()
+							if blk.Named {
+								return blk.Title
+							}
 							if d := shortDir(blk.Pwd); blk.Pwd != "" && d != "" {
 								return d
 							}
