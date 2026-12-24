@@ -585,6 +585,34 @@ func TestShortcutsUseTheKeyboardOfTheUser(t *testing.T) {
 // slot returns where the pane is within the workspace.
 func slot(a *nsgotest.App, id string) core.Bounds { return a.Find("id:tiled-pane-slot-" + id).Bounds() }
 
+// Neither test moves the clock after the tab changes: the panes stand in place at once.
+func TestSplitTabShowsItsPanesInPlace(t *testing.T) {
+	for name, back := range map[string]func(w *Workspace, first, second string){
+		"selected":     func(w *Workspace, first, _ string) { w.SelectTab(first) },
+		"other closed": func(w *Workspace, _, second string) { w.CloseTab(second) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, w := start(t, Options{Open: newDaemon().open})
+			live(t, a, w, 1)
+			w.Split(Right, OpenOptions{})
+			live(t, a, w, 2)
+			a.Advance(time.Second)
+			left, right := w.Panes()[0].ID, w.Panes()[1].ID
+			wantLeft, wantRight := slot(a, left), slot(a, right)
+			first := w.Tabs()[0].ID
+			w.NewTab(OpenOptions{})
+			live(t, a, w, 3)
+			a.Advance(time.Second)
+
+			back(w, first, w.Tabs()[1].ID)
+			a.Settle()
+			if gotLeft, gotRight := slot(a, left), slot(a, right); gotLeft != wantLeft || gotRight != wantRight {
+				t.Fatalf("the panes are at %v and %v, want %v and %v", gotLeft, gotRight, wantLeft, wantRight)
+			}
+		})
+	}
+}
+
 func TestSplitGlidesToItsEndWhileTheSessionOpens(t *testing.T) {
 	d := newDaemon()
 	a, w := start(t, Options{Open: d.open, AutoFocus: true})
