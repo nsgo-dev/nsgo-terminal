@@ -784,7 +784,7 @@ func (v View) renderFindBar(cx *core.Scope, blk *state.BlockState) core.Node {
 					if st.Total == 0 {
 						return store.Strings().FindNoMatches
 					}
-					return fmt.Sprintf("%d of %d", st.Selected, st.Total)
+					return fmt.Sprintf("%d/%d", st.Selected, st.Total)
 				},
 				Style: core.Style{FontSize: 11, FontVariant: core.FontTabularNums},
 				StyleFunc: func() core.Style {
