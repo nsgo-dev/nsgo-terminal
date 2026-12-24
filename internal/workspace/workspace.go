@@ -46,6 +46,9 @@ func (v View) Render(cx *core.Scope) core.Node {
 
 	// Frame-driven spatial animation state for tiled panes.
 	animT := core.NewSignal(cx, 1.0)
+	// placed changes with fromRects and toRects. animT does not tell when they do: it stays at 1 as another tab shows, whose panes may have been drawn before their places are known.
+	placed := core.NewSignal(cx, 0)
+	replaced := func() { placed.Update(func(n int) int { return n + 1 }) }
 	dragState := core.NewSignal(cx, dragDividerState{})
 	var dragStartPage core.Point
 	var dragStartRatio float64
@@ -142,6 +145,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 				toRects[k] = r
 			}
 			animT.Set(1.0)
+			replaced()
 		}
 
 		if wid == "" || len(order) == 0 || wid != prevWinID || dragState.Get().Active || cx.Env().ReduceMotion() {
@@ -194,6 +198,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 		toRects = nextRects
 		enteringIDs = nextEntering
 		animT.Set(0.0)
+		replaced()
 		// The view owns the glide. Owned by this effect, it would stop where it is when Rev changes for another reason, such as a session getting its ID.
 		cx.Run(func() {
 			cancelAnim = cx.Animate(splitAnimDuration, motion.EaseOutExpo, func(p float64) {
@@ -391,6 +396,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 							TestID: "tiled-pane-slot-" + bid,
 							StyleFunc: func() core.Style {
 								store.Rev.Get()
+								placed.Get()
 								t := animT.Get()
 								p := store.Palette()
 								r := interpRect(bid, t)
@@ -444,6 +450,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 								// clipping box animates smoothly: avoids hammering PTY SIGWINCH 16x per split!
 								core.View{
 									StyleFunc: func() core.Style {
+										placed.Get()
 										t := animT.Get()
 										if t >= 0.995 {
 											return core.Style{Width: core.Pct(100), Height: core.Pct(100)}
