@@ -868,3 +868,108 @@ func TestRestartedPaneIsNotExited(t *testing.T) {
 	close(hold)
 	live(t, a, w, 1)
 }
+
+func TestKeyboardFocusIsReported(t *testing.T) {
+	d := newDaemon()
+	var w *Workspace
+	var got string
+	var shown *core.Signal[bool]
+	a := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		shown = core.NewSignal(cx, true)
+		w = New(cx, Options{Open: d.open, OnKeyboardFocus: func(p Pane) { got = p.SessionID }})
+		return core.View{
+			Style: core.Style{Direction: core.Row, Width: core.Pct(100), Height: core.Pct(100)},
+			Children: []core.Node{
+				core.Input{TestID: "other", Value: func() string { return "" }},
+				core.Show{When: shown.Get, Then: func(*core.Scope) core.Node { return w.View() }},
+			},
+		}
+	}, nsgotest.Idiom(core.IdiomDesktop), nsgotest.Size(1200, 700))
+	expect := func(want string) {
+		t.Helper()
+		a.Settle()
+		if got != want {
+			t.Fatalf("the keyboard is in %q, want %q", got, want)
+		}
+	}
+	live(t, a, w, 1)
+	expect("")
+	first, _ := w.Focused()
+	w.Focus()
+	expect("s1")
+	w.Split(Right, OpenOptions{})
+	live(t, a, w, 2)
+	expect("s2")
+	w.FocusPane(first.ID)
+	expect("s1")
+	a.Focus("id:other")
+	expect("")
+	if p, _ := w.Focused(); p.SessionID != "s1" {
+		t.Fatalf("the active pane is %+v", p)
+	}
+	w.Focus()
+	expect("s1")
+	w.ClosePane(first.ID)
+	expect("s2")
+	shown.Set(false)
+	expect("")
+}
+
+func TestBackgroundTabLeavesTheActiveOneAlone(t *testing.T) {
+	d := newDaemon()
+	a, w := start(t, Options{Open: d.open, AutoFocus: true, Layout: &Layout{}})
+	first := w.NewTab(OpenOptions{Background: true})
+	live(t, a, w, 1)
+	if tabs := w.Tabs(); len(tabs) != 1 || !tabs[0].Active {
+		t.Fatalf("the first tab is not active: %+v", tabs)
+	}
+	id := w.NewTab(OpenOptions{Background: true})
+	live(t, a, w, 2)
+	tabs := w.Tabs()
+	if len(tabs) != 2 || !tabs[0].Active || tabs[1].Active || tabs[1].Pane != id {
+		t.Fatalf("tabs %+v", tabs)
+	}
+	a.Settle()
+	a.Key("x")
+	typed(a, d, "s1", "x")
+	if p, _ := w.Focused(); p.ID != first {
+		t.Fatalf("the active pane is %+v", p)
+	}
+	w.SelectTab(tabs[1].ID)
+	a.WaitUntil(wait, func() bool { return shows(w, id, "hello from s2") })
+}
+
+func TestRenamedPaneKeepsItsTitle(t *testing.T) {
+	d := newDaemon()
+	var saved Layout
+	a, w := start(t, Options{Open: d.open, OnLayout: func(l Layout) { saved = l }})
+	live(t, a, w, 1)
+	p, _ := w.Focused()
+	title := func() string { p, _ := w.Pane(p.ID); return p.Title }
+	d.say("s1", "\x1b]2;vim\x07")
+	a.WaitUntil(wait, func() bool { return title() == "vim" })
+	w.RenamePane(p.ID, " API ")
+	a.Settle()
+	d.say("s1", "\x1b]2;top\x07done")
+	a.WaitUntil(wait, func() bool { return shows(w, p.ID, "done") })
+	a.Settle()
+	if title() != "API" || w.Tabs()[0].Title != "API" {
+		t.Fatalf("the title is %q", title())
+	}
+	if pane := saved.Tabs[0].Root.Pane; !pane.Named || pane.Title != "API" {
+		t.Fatalf("saved %+v", pane)
+	}
+	b, w2 := start(t, Options{Open: d.open, Layout: &saved})
+	live(t, b, w2, 1)
+	d.say("s1", "\x1b]2;less\x07again")
+	b.WaitUntil(wait, func() bool { return shows(w2, p.ID, "again") })
+	b.Settle()
+	if got, _ := w2.Pane(p.ID); got.Title != "API" {
+		t.Fatalf("the restored title is %q", got.Title)
+	}
+	w2.RenamePane(p.ID, "")
+	b.Settle()
+	if got, _ := w2.Pane(p.ID); got.Title != "less" {
+		t.Fatalf("the title is %q after giving it back to the program", got.Title)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 
 	"github.com/nsgo-dev/nsgo-terminal/internal/hostconn"
 	"github.com/nsgo-dev/nsgo-terminal/internal/i18n"
@@ -58,11 +59,13 @@ type Embedding struct {
 	KeepExited bool
 
 	// OnEmpty runs when the last tab closed. A new tab opens when it is nil.
-	OnEmpty        func()
-	OnExit         func(*BlockState)
-	OnNotification func(blk *BlockState, title, body string)
-	OnBell         func(*BlockState)
-	OnOpenLink     func(terminal.Link) bool
+	OnEmpty func()
+	// OnKeyboardFocus runs when the keyboard focus enters a terminal, and with nil when it leaves.
+	OnKeyboardFocus func(*BlockState)
+	OnExit          func(*BlockState)
+	OnNotification  func(blk *BlockState, title, body string)
+	OnBell          func(*BlockState)
+	OnOpenLink      func(terminal.Link) bool
 }
 
 // BlockSpec describes a pane to open.
@@ -73,7 +76,11 @@ type BlockSpec struct {
 	OrNew  bool
 	Flavor string
 	Title  string
-	Dir    string
+	// Named keeps Title whatever the program calls itself.
+	Named bool
+	Dir   string
+	// Background opens a tab without going to it.
+	Background bool
 
 	// What the built-in viewers show.
 	URL, FilePath, DiffSource string
@@ -394,15 +401,62 @@ func (s *Store) NewBlockFrom(blockID string, spec BlockSpec) *BlockState {
 	}
 	s.opened = blockID
 	if spec.Flavor == "" {
-		return s.createBlockFrom(blockID, spec.Title, spec)
+		blk := s.createBlockFrom(blockID, spec.Title, spec)
+		blk.Named = spec.Named && spec.Title != ""
+		return blk
 	}
 	title := spec.Title
 	if kind, ok := s.HostPane(spec.Flavor); ok && title == "" && kind.Title != nil {
 		title = kind.Title()
 	}
 	blk := s.createSpecialBlockWithID(blockID, spec.Flavor, title, spec.URL, spec.FilePath, spec.DiffSource, spec.Dir)
-	blk.SessionID = spec.SessionID
+	blk.SessionID, blk.Named = spec.SessionID, spec.Named && spec.Title != ""
 	return blk
+}
+
+// programTitled notes what a program calls itself.
+func (s *Store) programTitled(blockID, title string) {
+	blk := s.Blocks[blockID]
+	switch {
+	case blk == nil || title == "":
+	case blk.Named:
+		blk.programTitle = title
+	case blk.Title != title:
+		blk.Title = title
+		s.bumpStatus()
+	}
+}
+
+// RenameBlock names a pane, or lets its program name it again when title is empty.
+func (s *Store) RenameBlock(blockID, title string) {
+	blk := s.Blocks[blockID]
+	title = strings.TrimSpace(title)
+	if blk == nil || (title == "" && !blk.Named) || (blk.Named && blk.Title == title) {
+		return
+	}
+	if !blk.Named {
+		blk.programTitle = blk.Title
+	}
+	blk.Named = title != ""
+	if title == "" {
+		title = blk.programTitle
+	}
+	blk.Title = title
+	s.bumpStatus()
+}
+
+// KeyboardFocus tells the host app that the terminal of a pane got or lost the keyboard focus. Another terminal that got it first keeps it.
+func (s *Store) KeyboardFocus(blk *BlockState, has bool) {
+	if s.opts.Embed == nil || s.opts.Embed.OnKeyboardFocus == nil || has == (s.keyboard == blk.BlockID) {
+		return
+	}
+	if has {
+		s.keyboard = blk.BlockID
+		s.opts.Embed.OnKeyboardFocus(blk)
+		return
+	}
+	s.keyboard = ""
+	s.opts.Embed.OnKeyboardFocus(nil)
 }
 
 // CloseBlock closes a pane on whichever tab it is.
@@ -459,7 +513,7 @@ func specOf(blk *BlockState) BlockSpec {
 		return BlockSpec{}
 	}
 	spec := BlockSpec{
-		BlockID: blk.BlockID, SessionID: blk.SessionID, OrNew: true, Flavor: blk.Flavor, Title: blk.Title, Dir: blk.Pwd,
+		BlockID: blk.BlockID, SessionID: blk.SessionID, OrNew: true, Flavor: blk.Flavor, Title: blk.Title, Named: blk.Named, Dir: blk.Pwd,
 		URL: blk.URL, FilePath: blk.FilePath, DiffSource: blk.DiffSource,
 	}
 	if blk.Conn != nil {

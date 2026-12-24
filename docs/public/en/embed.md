@@ -118,6 +118,8 @@ Call `Reconnect` when your app learns that the network is back.
 - `Disable` turns off features with their buttons, menus and shortcuts. With `FeatureTabBar` off, draw tabs yourself from `Tabs`, `SelectTab` and `CloseTab`.
 - `Shortcuts` replaces keys per action, and `Do` runs an action from your own button or menu.
 - `Commands` adds items to the menu of a pane, and `Panes` adds kinds of pane you render.
+- `RenamePane` gives a pane a title of your own, and `OpenOptions.Background` adds a tab for a session that started elsewhere without going to it.
+- `OnKeyboardFocus` tells whether a terminal has the keyboard, so that your own shortcuts can leave it its keys.
 - `OnFocus`, `OnChange`, `OnExit`, `OnBell` and `OnNotification` tell you what happens inside.
 
 ## Examples

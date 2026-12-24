@@ -130,6 +130,8 @@ type Options struct {
 	OnLayout func(Layout)
 	// OnFocus runs when another pane becomes the active one. The pane is the zero Pane when none is left.
 	OnFocus func(Pane)
+	// OnKeyboardFocus runs when the keyboard focus enters the terminal of a pane, and with the zero Pane when it leaves to the find field or to another part of the app. OnFocus is about the active pane, which stays active without the keyboard.
+	OnKeyboardFocus func(Pane)
 	// OnChange runs when the title, directory or state of a pane changed.
 	OnChange func(Pane)
 	// OnExit runs when the session of a pane ended.
@@ -220,10 +222,12 @@ type OpenOptions struct {
 	SessionID string
 	// Kind opens a pane the host app renders.
 	Kind string
-	// Title is the title until the program sets one.
+	// Title is the title until the program sets one. See Workspace.RenamePane for one that stays.
 	Title string
 	// Dir is where a new session starts: the directory of the active pane when empty.
 	Dir string
+	// Background opens a tab without going to it or moving the keyboard focus, for a session that started elsewhere. The first tab is active all the same. Splits and floating panes ignore it.
+	Background bool
 }
 
 // Workspace is a terminal workspace. It lives as long as the scope it was made in; its view may come and go without its sessions noticing.
@@ -265,6 +269,8 @@ func (w *Workspace) storeOptions(apple bool) state.Options {
 		OnOpenLink: opts.OnOpenLink,
 		OnExit:     w.report(opts.OnExit),
 		OnBell:     w.report(opts.OnBell),
+
+		OnKeyboardFocus: w.report(opts.OnKeyboardFocus),
 	}
 	if opts.OnNotification != nil {
 		embed.OnNotification = func(blk *state.BlockState, title, body string) {
@@ -429,7 +435,7 @@ func (w *Workspace) Do(action Action) {
 	}
 }
 
-// NewTab opens a tab, makes it the active one and returns the ID of its pane, or an empty string when FeatureTabs is off and there is a tab already.
+// NewTab opens a tab, makes it the active one unless opts.Background is set, and returns the ID of its pane, or an empty string when FeatureTabs is off and there is a tab already.
 func (w *Workspace) NewTab(opts OpenOptions) string {
 	return w.store.OpenWith(opts.spec(), func() { w.store.Dispatch("client.tab.new", nil) })
 }
@@ -443,6 +449,9 @@ func (w *Workspace) SelectTab(id string) {
 
 // RenameTab names a tab. With an empty title it is named after its active pane again.
 func (w *Workspace) RenameTab(id, title string) { w.store.RenameWindow(id, title) }
+
+// RenamePane gives a pane a title that stays whatever its program calls itself. With an empty title the program names it again.
+func (w *Workspace) RenamePane(id, title string) { w.store.RenameBlock(id, title) }
 
 // CloseTab closes a tab and its panes.
 func (w *Workspace) CloseTab(id string) {
