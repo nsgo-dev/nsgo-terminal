@@ -66,6 +66,8 @@ type App struct {
 	Version     string
 	Commit      string
 	BuiltAt     string
+	// Name is the program the server's messages name: weft when empty.
+	Name string
 
 	// DialFunc optionally overrides client.Dial (primarily for testing).
 	DialFunc func(ctx context.Context, addr string, opts client.DialOptions) (*client.Client, error)

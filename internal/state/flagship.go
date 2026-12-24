@@ -469,6 +469,10 @@ func (s *Store) refreshBlockGitAsync(blockID, dir string) {
 	if s.opts.DemoMode || dir == "" || dir == "~" {
 		return
 	}
+	// The directory may be on another computer, and an embedded Store shows no Git state anyway.
+	if s.usesHostSessions() {
+		return
+	}
 	go func() {
 		gi := sysinfo.InspectGit(dir)
 		s.post(func() {
@@ -713,7 +717,7 @@ func (s *Store) HandleTerminalLink(link terminal.Link) bool {
 	if !s.Allowed("client.browser.open") {
 		return false
 	}
-	if link.Path != "" {
+	if link.Path != "" && s.opts.Open == nil {
 		fi, err := os.Stat(link.Path)
 		if err == nil && !fi.IsDir() {
 			lower := strings.ToLower(link.Path)

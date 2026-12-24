@@ -16,7 +16,6 @@ type link struct {
 	out  chan string
 	errs chan error
 	gone chan struct{}
-	once sync.Once
 
 	mu       sync.Mutex
 	in       strings.Builder
@@ -53,7 +52,8 @@ func (l *link) Write(p []byte) (int, error) {
 	return l.in.Write(p)
 }
 
-func (l *link) Close() error { l.once.Do(func() { close(l.gone) }); return nil }
+// Close panics when called twice, as a host's connection may.
+func (l *link) Close() error { close(l.gone); return nil }
 
 func (l *link) Resize(cols, rows int) error {
 	l.mu.Lock()
@@ -143,7 +143,7 @@ func TestDropReopensTheSameSession(t *testing.T) {
 	o := &opener{links: make(chan any, 4)}
 	first, second := newLink(), newLink()
 	var rec recorder
-	c := New(o.open, Request{PaneID: "p"}, rec.events())
+	c := New(o.open, Request{PaneID: "p"}, Options{Events: rec.events()})
 	defer c.Close()
 	_, _ = c.Write([]byte("typed early"))
 	_ = c.Resize(100, 30)
@@ -190,7 +190,7 @@ func TestEndsWithTheSession(t *testing.T) {
 			o := &opener{links: make(chan any, 1)}
 			l := newLink()
 			var rec recorder
-			c := New(o.open, Request{SessionID: "s1"}, rec.events())
+			c := New(o.open, Request{SessionID: "s1"}, Options{Events: rec.events()})
 			_, done := drain(c)
 			o.links <- l
 			l.errs <- tt.err
@@ -205,7 +205,7 @@ func TestEndsWithTheSession(t *testing.T) {
 func TestNewSessionIsNotRetriedByItself(t *testing.T) {
 	o := &opener{links: make(chan any, 4)}
 	var rec recorder
-	c := New(o.open, Request{}, rec.events())
+	c := New(o.open, Request{}, Options{Events: rec.events()})
 	defer c.Close()
 	_, _ = drain(c)
 	o.links <- errors.New("refused")
@@ -224,7 +224,7 @@ func TestFailedWriteReconnects(t *testing.T) {
 	first, second := newLink(), newLink()
 	first.writeErr = errors.New("broken pipe")
 	var rec recorder
-	c := New(o.open, Request{SessionID: "s1"}, rec.events())
+	c := New(o.open, Request{SessionID: "s1"}, Options{Events: rec.events()})
 	defer c.Close()
 	_, _ = drain(c)
 	o.links <- first
@@ -241,7 +241,7 @@ func TestCloseDetaches(t *testing.T) {
 	o := &opener{links: make(chan any, 1)}
 	l := newLink()
 	var rec recorder
-	c := New(o.open, Request{SessionID: "s1"}, rec.events())
+	c := New(o.open, Request{SessionID: "s1"}, Options{Events: rec.events()})
 	_, done := drain(c)
 	o.links <- l
 	eventually(t, "the connection", func() bool { return rec.saw(Connected) })
@@ -261,7 +261,7 @@ func TestSessionOpenedAfterCloseIsReported(t *testing.T) {
 		close(opening)
 		<-release
 		return Session{ID: "late", Conn: l}, nil
-	}, Request{}, rec.events())
+	}, Request{}, Options{Events: rec.events()})
 	_, done := drain(c)
 	<-opening
 	_ = c.Close()
@@ -271,4 +271,114 @@ func TestSessionOpenedAfterCloseIsReported(t *testing.T) {
 	if !slices.Equal(rec.late, []string{"late"}) {
 		t.Errorf("late sessions = %v", rec.late)
 	}
+}
+
+func TestSessionMadeButNotReachedAfterCloseIsReported(t *testing.T) {
+	opening := make(chan struct{})
+	var rec recorder
+	c := New(func(ctx context.Context, _ Request) (Session, error) {
+		close(opening)
+		<-ctx.Done()
+		return Session{ID: "late"}, ctx.Err()
+	}, Request{}, Options{Events: rec.events()})
+	_, done := drain(c)
+	<-opening
+	_ = c.Close()
+	<-done
+	if !slices.Equal(rec.late, []string{"late"}) {
+		t.Errorf("late sessions = %v", rec.late)
+	}
+}
+
+// A host that made a session but failed to connect to it must not be asked for another one.
+func TestFailedOpenKeepsTheSession(t *testing.T) {
+	var mu sync.Mutex
+	var asked []string
+	var rec recorder
+	c := New(func(_ context.Context, req Request) (Session, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		asked = append(asked, req.SessionID)
+		if len(asked) == 1 {
+			return Session{ID: "s1"}, errors.New("network down")
+		}
+		return Session{ID: "s1", Conn: newLink()}, nil
+	}, Request{}, Options{Events: rec.events()})
+	defer c.Close()
+	_, _ = drain(c)
+	eventually(t, "the connection", func() bool { return rec.saw(Connected) })
+	if !slices.Equal(asked, []string{"", "s1"}) || rec.saw(Failed) {
+		t.Errorf("asked for %q, states %v", asked, rec.states)
+	}
+}
+
+// A proxy may accept every connection while the server behind it is down.
+func TestShortLivedConnectionsBackOff(t *testing.T) {
+	saved := backoff
+	backoff = []time.Duration{20 * time.Millisecond, time.Hour}
+	defer func() { backoff = saved }()
+	o := &opener{links: make(chan any, 8)}
+	first := newLink()
+	first.out <- "text"
+	first.errs <- errors.New("reset")
+	o.links <- first
+	for range 4 {
+		l := newLink()
+		l.errs <- errors.New("bad gateway")
+		o.links <- l
+	}
+	var rec recorder
+	c := New(o.open, Request{SessionID: "s1"}, Options{Events: rec.events()})
+	got, done := drain(c)
+	eventually(t, "a second connection", func() bool { return len(o.requests()) == 2 })
+	time.Sleep(50 * time.Millisecond)
+	if n := len(o.requests()); n != 2 {
+		t.Errorf("connected %d times without waiting", n)
+	}
+	if got() != "text" {
+		t.Errorf("a connection that brought nothing changed the terminal: %q", got())
+	}
+	c.Retry()
+	eventually(t, "the attempt asked for", func() bool { return len(o.requests()) == 3 })
+	_ = c.Close()
+	<-done
+}
+
+func TestGoneSessionIsReplacedOnlyWhenAsked(t *testing.T) {
+	o := &opener{links: make(chan any, 2)}
+	o.links <- ErrGone
+	o.links <- newLink()
+	var rec recorder
+	c := New(o.open, Request{SessionID: "old"}, Options{Events: rec.events(), OrNew: true})
+	defer c.Close()
+	_, _ = drain(c)
+	eventually(t, "the connection", func() bool { return rec.saw(Connected) })
+	if reqs := o.requests(); len(reqs) != 2 || reqs[1].SessionID != "" {
+		t.Errorf("requests %+v", reqs)
+	}
+}
+
+// stuck is a connection whose Close waits for an answer from the other side.
+type stuck struct {
+	*link
+	release chan struct{}
+}
+
+func (s stuck) Close() error { <-s.release; return s.link.Close() }
+
+func TestCloseDoesNotWaitForTheConnection(t *testing.T) {
+	s := stuck{newLink(), make(chan struct{})}
+	var rec recorder
+	c := New(func(context.Context, Request) (Session, error) { return Session{ID: "s1", Conn: s}, nil }, Request{}, Options{Events: rec.events()})
+	_, done := drain(c)
+	eventually(t, "the connection", func() bool { return rec.saw(Connected) })
+	closed := make(chan struct{})
+	go func() { _ = c.Close(); close(closed) }()
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Error("Close waited for the connection")
+	}
+	close(s.release)
+	<-done
 }

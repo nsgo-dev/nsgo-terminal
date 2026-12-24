@@ -194,8 +194,11 @@ func (v View) Render(cx *core.Scope) core.Node {
 		toRects = nextRects
 		enteringIDs = nextEntering
 		animT.Set(0.0)
-		cancelAnim = cx.Animate(splitAnimDuration, motion.EaseOutExpo, func(p float64) {
-			animT.Set(p)
+		// The view owns the glide. Owned by this effect, it would stop where it is when Rev changes for another reason, such as a session getting its ID.
+		cx.Run(func() {
+			cancelAnim = cx.Animate(splitAnimDuration, motion.EaseOutExpo, func(p float64) {
+				animT.Set(p)
+			})
 		})
 	})
 

@@ -47,10 +47,21 @@ type Options struct {
 	Commands []Command
 	// Panes are kinds of pane the app renders itself. The command palette opens them, and so does Window.OpenPane.
 	Panes []workspace.PaneKind
-	// Open provides the terminals instead of local shells. No server is started then.
-	Open workspace.OpenFunc
 
-	// ServerCommand is an installed command line tool that runs the persistent server with "server start", as weft does for Weft. When it is empty the app starts its own executable with the argument "server", which Run handles.
+	// Open provides the terminals instead of local shells. No server is started then, so what Persistent does is up to the app: end sessions in OnClose, and save the Layout to attach to the others the next time.
+	Open workspace.OpenFunc
+	// OnClose runs when a pane was closed, but not when a window closes or the app ends. See workspace.Options.OnClose.
+	OnClose func(workspace.Pane)
+	// OnOrphan is workspace.Options.OnOrphan.
+	OnOrphan func(sessionID string)
+	// Layout is what the first window starts with when Open is set. See workspace.Options.Layout.
+	Layout *workspace.Layout
+	// OnLayout runs when tabs or panes of any window changed while Open is set. The layout has the tabs of all windows, also of those closed meanwhile, whose sessions still run. It leaves out the built-in viewers.
+	OnLayout func(workspace.Layout)
+
+	// ServerCommand is an installed command line tool that runs the persistent server, as weft does for Weft. The app calls it with "--socket PATH server start", followed by "--ws ADDRESS" and "--token TOKEN" when there are any, and expects it to return once a server in the background listens on PATH. When that fails the app logs why and runs the server itself, so that terminals end with it.
+	//
+	// When ServerCommand is empty the app starts its own executable with the argument "server", which Run handles.
 	ServerCommand string
 	// Listen is the address where the persistent server accepts paired devices: "0.0.0.0:0" when empty, which is any free port. Nothing listens when FeaturePairing is off.
 	Listen string
@@ -141,6 +152,23 @@ func (o Options) launcher() launch.App {
 	return a
 }
 
+// followLayouts returns what each new window calls for OnLayout to hear of all windows at once: a layout per window would replace that of the others where the app saves it.
+func (o Options) followLayouts() func(*state.Store) {
+	var windows []workspace.Layout
+	return func(s *state.Store) {
+		n := len(windows)
+		windows = append(windows, workspace.Layout{})
+		bridge.Follow(s, func(layout any) {
+			windows[n] = layout.(workspace.Layout)
+			all := workspace.Layout{Active: windows[0].Active, Tabs: []workspace.TabLayout{}}
+			for _, w := range windows {
+				all.Tabs = append(all.Tabs, w.Tabs...)
+			}
+			o.OnLayout(all)
+		})
+	}
+}
+
 func (o Options) storeOptions(args []string) state.Options {
 	so := o.launcher().Options(args)
 	so.AppName = o.Name
@@ -153,6 +181,24 @@ func (o Options) storeOptions(args []string) state.Options {
 	if o.Open != nil {
 		bridge.Open(o.Open, &so)
 		so.DemoMode = false
+		so.OnOrphan = o.OnOrphan
+		if o.OnClose != nil {
+			so.OnClose = func(blk *state.BlockState) { o.OnClose(bridge.PaneOf(blk).(workspace.Pane)) }
+		}
+		if o.Layout != nil {
+			bridge.Restore(o.Layout, &so)
+			restore := so.Restore
+			so.Restore = func(s *state.Store) []*state.SessionState {
+				if restore == nil {
+					return nil // Another window shows it.
+				}
+				defer func() { restore = nil }()
+				return restore(s)
+			}
+		}
+		if o.OnLayout != nil {
+			so.OnStart = o.followLayouts()
+		}
 	}
 	for _, cmd := range o.Commands {
 		so.Commands = append(so.Commands, state.HostCommand{

@@ -13,6 +13,22 @@ import (
 )
 
 // renameTab updates a window's display label.
+// RenameWindow names a tab, or names it after its active pane again when label is empty.
+func (s *Store) RenameWindow(windowID, label string) {
+	if strings.TrimSpace(label) != "" {
+		s.renameTab(windowID, label)
+		return
+	}
+	for _, sess := range s.Sessions {
+		for _, w := range sess.Windows {
+			if w.WindowID == windowID && w.Label != "" {
+				w.Label = ""
+				s.bump()
+			}
+		}
+	}
+}
+
 func (s *Store) renameTab(windowID, label string) {
 	label = strings.TrimSpace(label)
 	if label == "" {

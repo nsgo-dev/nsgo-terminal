@@ -42,16 +42,18 @@ type OpenRequest struct {
 // Session is an open connection to a terminal session.
 type Session struct {
 	// ID names the session. The workspace keeps it in the Layout and asks for it when it connects again. Without one, a lost connection opens a new session.
+	//
+	// Return it with the error, too, when a new session was made but could not be connected to: the workspace then asks for that session again instead of another new one.
 	ID string
 	// Conn carries the terminal's output and input. It learns its size from a method ResizePixels(cols, rows, cellWidth, cellHeight int) error or Resize(cols, rows int) error, if it has one.
 	//
-	// Closing it detaches: the workspace closes connections when it goes away and never ends a session itself. See Options.OnClose.
+	// Closing it detaches: the workspace closes connections when it goes away and never ends a session itself. See Options.OnClose. Close runs on a goroutine of its own and may take its time.
 	Conn io.ReadWriteCloser
-	// Resumed says the output goes on exactly where the last connection stopped. Otherwise the session replays its screen and the pane is cleared first.
+	// Resumed says the output goes on exactly where the last connection stopped. Otherwise the session replays its screen and the pane is cleared as the first output arrives.
 	Resumed bool
 }
 
-// OpenFunc opens the session a pane needs. It runs on a goroutine of its own and should give up when ctx ends, which is when the pane closed.
+// OpenFunc opens the session a pane needs. It runs on a goroutine of its own and should give up when ctx ends, which is when the pane closed or the workspace went away. A session it made by then goes to Options.OnClose or Options.OnOrphan if it returns its ID.
 type OpenFunc func(ctx context.Context, req OpenRequest) (Session, error)
 
 func (open OpenFunc) adapt() hostconn.OpenFunc {
@@ -66,6 +68,20 @@ func (open OpenFunc) adapt() hostconn.OpenFunc {
 
 func init() {
 	bridge.Open = func(open any, opts *state.Options) { opts.Open = open.(OpenFunc).adapt() }
+	bridge.Restore = func(layout any, opts *state.Options) { opts.Restore = layout.(*Layout).restore }
+	bridge.Follow = func(s *state.Store, fn func(layout any)) {
+		var last Layout
+		first := true
+		s.Scope().Effect(func() {
+			s.Rev.Get()
+			s.ActiveSessionID.Get()
+			next := layoutOf(s)
+			if first || !next.equal(last) {
+				first, last = false, next
+				s.Scope().Untrack(func() { fn(next) })
+			}
+		})
+	}
 	bridge.PaneOf = func(blk *state.BlockState) any { return paneOf(blk) }
 	bridge.Settings = func(settings any, opts *state.Options) {
 		s := settings.(Settings)
@@ -91,7 +107,7 @@ type Options struct {
 
 	// Settings are the appearance and the language. It may read signals, and the workspace follows them.
 	Settings func() Settings
-	// Layout restores tabs and panes, attaching each pane to the session it had. The workspace starts with one new terminal when it is nil.
+	// Layout restores tabs and panes, attaching each pane to the session it had. The workspace starts with one new terminal when it is nil, and empty when it has no tabs.
 	Layout *Layout
 	// Disable turns features off, with their buttons, menu items and shortcuts.
 	Disable Feature
@@ -119,7 +135,11 @@ type Options struct {
 	// OnExit runs when the session of a pane ended.
 	OnExit func(Pane)
 	// OnClose runs when a pane was closed, by the user or because its session ended. End the session here if it should not outlive its pane. It does not run when the workspace itself goes away.
+	//
+	// SessionID is empty for a pane the app renders and for one that never got a session. A pane closed while Open makes its session is reported again once Open returns the ID.
 	OnClose func(Pane)
+	// OnOrphan gets the ID of a new session that Open returned as the workspace went away, too late for any Layout to name it. End the session here, or nothing will show it again. Unlike the other functions it may run on any goroutine.
+	OnOrphan func(sessionID string)
 	// OnEmpty runs when the last tab closed. A new tab opens when it is nil.
 	OnEmpty func()
 	// OnNotification runs when a program asks for a notification (OSC 9 or OSC 777).
@@ -180,6 +200,8 @@ type Pane struct {
 	State PaneState
 	// ExitCode is the exit code of a PaneExited, -1 when the session was gone.
 	ExitCode int
+	// Error is why a pane is PaneReconnecting or PaneFailed.
+	Error string
 }
 
 // Tab describes a tab at one moment.
@@ -200,7 +222,7 @@ type OpenOptions struct {
 	Kind string
 	// Title is the title until the program sets one.
 	Title string
-	// Dir is where a new session starts.
+	// Dir is where a new session starts: the directory of the active pane when empty.
 	Dir string
 }
 
@@ -241,7 +263,6 @@ func (w *Workspace) storeOptions(apple bool) state.Options {
 		KeepExited: opts.KeepExited,
 		OnEmpty:    opts.OnEmpty,
 		OnOpenLink: opts.OnOpenLink,
-		OnClose:    w.report(opts.OnClose),
 		OnExit:     w.report(opts.OnExit),
 		OnBell:     w.report(opts.OnBell),
 	}
@@ -250,10 +271,9 @@ func (w *Workspace) storeOptions(apple bool) state.Options {
 			opts.OnNotification(paneOf(blk), title, body)
 		}
 	}
-	if opts.Layout != nil {
-		embed.Restore = opts.Layout.restore
-	}
 	so := state.Options{
+		OnClose:   w.report(opts.OnClose),
+		OnOrphan:  opts.OnOrphan,
 		AppleKeys: &apple,
 		Allow:     allow(opts.Disable),
 		Embed:     embed,
@@ -270,6 +290,9 @@ func (w *Workspace) storeOptions(apple bool) state.Options {
 		so.Localize = func(tr *localized) { opts.Settings().Strings.apply(tr) }
 	}
 	so.Open = opts.Open.adapt()
+	if opts.Layout != nil {
+		so.Restore = opts.Layout.restore
+	}
 	for _, cmd := range opts.Commands {
 		so.Commands = append(so.Commands, state.HostCommand{
 			Action:   commandAction(cmd.ID),
@@ -406,9 +429,9 @@ func (w *Workspace) Do(action Action) {
 	}
 }
 
-// NewTab opens a tab and makes it the active one.
-func (w *Workspace) NewTab(opts OpenOptions) {
-	w.store.OpenWith(opts.spec(), func() { w.store.Dispatch("client.tab.new", nil) })
+// NewTab opens a tab, makes it the active one and returns the ID of its pane, or an empty string when FeatureTabs is off and there is a tab already.
+func (w *Workspace) NewTab(opts OpenOptions) string {
+	return w.store.OpenWith(opts.spec(), func() { w.store.Dispatch("client.tab.new", nil) })
 }
 
 // SelectTab makes a tab the active one.
@@ -418,26 +441,24 @@ func (w *Workspace) SelectTab(id string) {
 	}
 }
 
-// RenameTab names a tab.
-func (w *Workspace) RenameTab(id, title string) {
-	w.store.Dispatch("client.tab.rename", map[string]any{"window_id": id, "label": title})
-}
+// RenameTab names a tab. With an empty title it is named after its active pane again.
+func (w *Workspace) RenameTab(id, title string) { w.store.RenameWindow(id, title) }
 
 // CloseTab closes a tab and its panes.
 func (w *Workspace) CloseTab(id string) {
 	w.store.Dispatch("client.tab.close", map[string]any{"window_id": id})
 }
 
-// Split opens a pane beside the active one.
-func (w *Workspace) Split(dir Direction, opts OpenOptions) {
-	w.store.OpenWith(opts.spec(), func() {
+// Split opens a pane beside the active one and returns its ID, or an empty string when FeatureSplits is off or there is no pane to split.
+func (w *Workspace) Split(dir Direction, opts OpenOptions) string {
+	return w.store.OpenWith(opts.spec(), func() {
 		w.store.Dispatch("pane.split", map[string]any{"direction": string(dir)})
 	})
 }
 
-// Float opens a pane that floats over the others.
-func (w *Workspace) Float(opts OpenOptions) {
-	w.store.OpenWith(opts.spec(), func() { w.store.Dispatch("pane.new_floating", nil) })
+// Float opens a pane that floats over the others and returns its ID, or an empty string when FeatureFloating is off or there is no tab.
+func (w *Workspace) Float(opts OpenOptions) string {
+	return w.store.OpenWith(opts.spec(), func() { w.store.Dispatch("pane.new_floating", nil) })
 }
 
 // FocusPane makes a pane the active one, on whichever tab it is.

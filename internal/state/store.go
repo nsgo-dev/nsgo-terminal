@@ -78,6 +78,7 @@ type BlockState struct {
 	Conn           *hostconn.Conn
 	Link           hostconn.State
 	LinkError      string
+	orNew          bool // a new session will do when SessionID is gone
 	Title          string
 	Pwd            string
 	ShellPID       int
@@ -128,6 +129,11 @@ type UndoEntry struct {
 	Label     string
 	IsTab     bool
 	Direction layout.Direction
+
+	// What was closed and where, when the host app provides the sessions: they may still run.
+	Panes  []BlockSpec
+	Window *WindowState
+	Index  int
 }
 
 // Options configures a new Store instance.
@@ -156,6 +162,14 @@ type Options struct {
 	Panes map[string]HostPane
 	// Open provides terminal sessions instead of Weft's own backends.
 	Open hostconn.OpenFunc
+	// OnClose runs when a pane that may have a session of the host app was closed.
+	OnClose func(*BlockState)
+	// OnOrphan reports, from any goroutine, a new session that opened as the Store was closed, which no saved layout names.
+	OnOrphan func(sessionID string)
+	// Restore builds what the Store starts with instead of a new terminal. It may set ActiveSessionID.
+	Restore func(*Store) []*SessionState
+	// OnStart runs when the Store of a window is ready.
+	OnStart func(*Store)
 	// Embed makes the Store a component of a host app.
 	Embed *Embedding
 }
@@ -249,7 +263,11 @@ type Store struct {
 
 	opening   *BlockState // the block whose terminal the backend is opening
 	nextSpec  *BlockSpec  // what the next pane shows, from OpenWith
-	autoFocus bool        // panes of an embedded Store take the focus as they mount
+	opened    string      // the pane OpenWith opened
+
+	autoFocus bool // panes of an embedded Store take the focus as they mount
+	hadFocus  bool // an embedded Store had the focus before a change of this turn, which may mount its panes anew
+	focusAway bool // a new tab takes the place of one that did not have the focus
 }
 
 // NewStore initializes a Store bound to cx, booting either ClientBackend or LocalBackend.
@@ -278,7 +296,10 @@ func NewStore(cx *core.Scope, opts Options) *Store {
 	var persistedSettings *core.Persisted[PersistedSettings]
 	if !opts.DemoMode && opts.Embed == nil {
 		persistedSettings = core.NewPersisted[PersistedSettings](cx, "weft.settings", initSettings.ToPersisted(DefaultSidebarWidth), core.PersistOptions{Version: 1})
+		defaults := initSettings
 		initSettings, initSidebarWidth = ApplyPersisted(persistedSettings.GetUntracked())
+		initSettings.CustomDark, initSettings.CustomDarkFor = defaults.CustomDark, defaults.CustomDarkFor
+		initSettings.CustomLight, initSettings.CustomLightFor = defaults.CustomLight, defaults.CustomLightFor
 	}
 
 	s := &Store{
@@ -348,7 +369,7 @@ func NewStore(cx *core.Scope, opts Options) *Store {
 	if opts.Embed != nil {
 		s.applyConfigSnapshot(&config.Snapshot{Bindings: opts.Embed.Bindings})
 		s.useBackend(s.newLocalBackend(s.opts.DemoMode), "local")
-		s.CreateSession("")
+		s.startSessions("")
 		cx.Cleanup(s.Close)
 		return s
 	}
@@ -384,6 +405,9 @@ func NewStore(cx *core.Scope, opts Options) *Store {
 	cx.Cleanup(func() {
 		s.Close()
 	})
+	if opts.OnStart != nil {
+		opts.OnStart(s)
+	}
 	return s
 }
 
@@ -537,7 +561,7 @@ func (s *Store) initBackend() {
 		}
 	}
 	s.useBackend(s.newLocalBackend(s.opts.DemoMode), "local")
-	s.CreateSession("Main")
+	s.startSessions("Main")
 }
 
 func (s *Store) useBackend(b Backend, hostID string) {
@@ -1247,6 +1271,11 @@ func (s *Store) Close() {
 		if blk.Terminal != nil {
 			_ = blk.Terminal.Close()
 		}
+		if blk.Conn != nil && blk.SessionID == "" && s.opts.OnOrphan != nil {
+			if id := blk.Conn.SessionID(); id != "" {
+				s.opts.OnOrphan(id)
+			}
+		}
 	}
 	if s.configMgr != nil {
 		s.configMgr.Close()
@@ -1323,6 +1352,7 @@ func (s *Store) post(fn func()) {
 }
 
 func (s *Store) bump() {
+	s.holdFocus()
 	s.Rev.Update(func(v uint64) uint64 { return v + 1 })
 }
 
@@ -1405,6 +1435,13 @@ func (s *Store) newBlock(label string) *BlockState {
 	if label == "" {
 		label = fmt.Sprintf("shell %d", s.blockSeq)
 	}
+	if s.opts.Open != nil {
+		spec := s.takeSpec()
+		if spec.Title == "" {
+			spec.Title = label
+		}
+		return s.NewBlockFrom(spec.BlockID, spec)
+	}
 	return s.createBlockWithID(protocol.NewBlockID(), label)
 }
 
@@ -1416,6 +1453,7 @@ func (s *Store) createBlockFrom(blockID, label string, spec BlockSpec) *BlockSta
 	blk := &BlockState{
 		BlockID:   blockID,
 		SessionID: spec.SessionID,
+		orNew:     spec.OrNew,
 		Label:     label,
 		Title:     label,
 		Pwd:       spec.Dir,
@@ -1836,8 +1874,8 @@ func (s *Store) CreateSession(label string) *SessionState {
 		return sess
 	}
 	if s.opts.Embed != nil {
-		wins, active := s.firstWindows()
-		sess := &SessionState{SessionID: protocol.NewSessionID(), ActiveWindowID: active, Windows: wins}
+		win := s.newEmbeddedWindow()
+		sess := &SessionState{SessionID: protocol.NewSessionID(), ActiveWindowID: win.WindowID, Windows: []*WindowState{win}}
 		s.Sessions = append(s.Sessions, sess)
 		s.ActiveSessionID.Set(sess.SessionID)
 		s.bump()
@@ -1932,7 +1970,7 @@ func (s *Store) FocusBlock(blockID string) {
 }
 
 func (s *Store) focusBlockRef(blockID string) {
-	if blockID == "" {
+	if blockID == "" || s.focusAway {
 		return
 	}
 	if blk := s.Blocks[blockID]; blk != nil && blk.Ref != nil {
@@ -2042,6 +2080,7 @@ func (s *Store) RestartBlock(blockID string) {
 		blk.Exited = false
 		blk.ExitCode = 0
 		blk.SessionID, blk.Conn = "", nil
+		blk.Link, blk.LinkError = hostconn.Connecting, ""
 		blk.Terminal = s.openTerminalForBlock(blk)
 		s.focusBlockRef(blockID)
 		s.bump()
@@ -2413,6 +2452,7 @@ func (s *Store) UpdateSettings(fn func(*Settings)) {
 	prevScheme := st.ColorScheme
 	fn(&st)
 	s.allowRemoteControl.Store(st.AllowRemoteControl)
+	s.holdFocus()
 	s.Settings.Set(st)
 	if st.CursorStyle != prevCursor {
 		cs := st.TerminalCursorStyle()
@@ -2466,6 +2506,7 @@ func (s *Store) SyncMatcherHUD() {
 	if s.matcher == nil {
 		return
 	}
+	s.holdFocus()
 	s.ActiveMode.Set(s.matcher.ActiveMode())
 	prefix := s.matcher.PendingPrefix()
 	s.PendingChord.Set(prefix)

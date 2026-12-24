@@ -60,18 +60,20 @@ type Settings struct {
 	ConfigHash       string
 	KeyBindings      []config.Binding
 
-	// Themes a host app supplies, which win over the named ones.
-	CustomLight *terminal.Theme
-	CustomDark  *terminal.Theme
+	// Themes a host app supplies. Each stands in for the named theme it came with, so that the user can still choose another.
+	CustomLight    *terminal.Theme
+	CustomDark     *terminal.Theme
+	CustomLightFor string
+	CustomDarkFor  string
 }
 
 // TerminalTheme returns the terminal colors for dark or light mode.
 func (s Settings) TerminalTheme(dark bool) *terminal.Theme {
-	custom, name := s.CustomLight, s.LightTheme
+	custom, insteadOf, name := s.CustomLight, s.CustomLightFor, s.LightTheme
 	if dark {
-		custom, name = s.CustomDark, s.DarkTheme
+		custom, insteadOf, name = s.CustomDark, s.CustomDarkFor, s.DarkTheme
 	}
-	if custom != nil {
+	if custom != nil && name == insteadOf {
 		return custom
 	}
 	return theme.ResolveTerminalTheme(name, dark)

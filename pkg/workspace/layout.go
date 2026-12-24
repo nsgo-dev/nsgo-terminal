@@ -23,6 +23,8 @@ type TabLayout struct {
 	Title    string     `json:"title,omitempty"`
 	Root     *Node      `json:"root"`
 	Floating []Floating `json:"floating,omitempty"`
+	// Group is the name of the session in the sidebar that a tab of a pkg/app app belongs to. A workspace has none.
+	Group string `json:"group,omitempty"`
 	// Focused and Zoomed are IDs of panes.
 	Focused string `json:"focused,omitempty"`
 	Zoomed  string `json:"zoomed,omitempty"`
@@ -71,7 +73,7 @@ func paneOf(blk *state.BlockState) Pane {
 	case blk.Flavor == "" && blk.Terminal == nil:
 		p.State = PaneFailed
 	case blk.Conn != nil:
-		p.State = PaneState(blk.Link)
+		p.State, p.Error = PaneState(blk.Link), blk.LinkError
 	}
 	return p
 }
@@ -87,31 +89,51 @@ func (o OpenOptions) spec() state.BlockSpec {
 // Layout returns the current arrangement.
 func (w *Workspace) Layout() Layout {
 	w.follow()
+	return layoutOf(w.store)
+}
+
+func layoutOf(s *state.Store) Layout {
 	out := Layout{Tabs: []TabLayout{}}
-	sess := w.store.ActiveSession()
-	if sess == nil {
-		return out
+	if sess := s.ActiveSession(); sess != nil {
+		out.Active = sess.ActiveWindowID
 	}
-	out.Active = sess.ActiveWindowID
-	for _, win := range sess.Windows {
-		tab := TabLayout{ID: win.WindowID, Title: win.Label, Focused: win.Layout.FocusedBlockID, Zoomed: win.Layout.ZoomedBlockID}
-		tab.Root = w.node(win.Layout.Tiled.Tree.Root)
-		for _, layer := range win.Layout.Floating {
-			tab.Floating = append(tab.Floating, Floating{Root: w.node(layer.Tree.Root), Bounds: layer.Bounds, Minimized: layer.Minimized})
+	for _, sess := range s.Sessions {
+		for _, win := range sess.Windows {
+			tab := TabLayout{ID: win.WindowID, Title: win.Label, Group: sess.Label, Focused: win.Layout.FocusedBlockID, Zoomed: win.Layout.ZoomedBlockID}
+			tab.Root = nodeOf(s, win.Layout.Tiled.Tree.Root)
+			for _, layer := range win.Layout.Floating {
+				if root := nodeOf(s, layer.Tree.Root); root != nil {
+					tab.Floating = append(tab.Floating, Floating{Root: root, Bounds: layer.Bounds, Minimized: layer.Minimized})
+				}
+			}
+			if tab.Root != nil {
+				out.Tabs = append(out.Tabs, tab)
+			}
 		}
-		out.Tabs = append(out.Tabs, tab)
 	}
 	return out
 }
 
-func (w *Workspace) node(n *layout.Node) *Node {
+// nodeOf leaves out the built-in viewers of pkg/app, for whose content a Layout has no place.
+func nodeOf(s *state.Store, n *layout.Node) *Node {
 	if n == nil {
 		return nil
 	}
 	if !n.IsLeaf() {
-		return &Node{Vertical: n.Axis == layout.AxisVertical, Ratio: n.Ratio, First: w.node(n.First), Second: w.node(n.Second)}
+		first, second := nodeOf(s, n.First), nodeOf(s, n.Second)
+		if first == nil {
+			return second
+		}
+		if second == nil {
+			return first
+		}
+		return &Node{Vertical: n.Axis == layout.AxisVertical, Ratio: n.Ratio, First: first, Second: second}
 	}
-	p, _ := w.Pane(n.BlockID)
+	blk := s.Blocks[n.BlockID]
+	if blk != nil && blk.Flavor != "" && !strings.HasPrefix(blk.Flavor, state.HostFlavorPrefix) {
+		return nil
+	}
+	p := paneOf(blk)
 	return &Node{Pane: &PaneLayout{ID: n.BlockID, SessionID: p.SessionID, Kind: p.Kind, Title: p.Title, Dir: p.Dir}}
 }
 
@@ -148,10 +170,14 @@ func (n *Node) arrangement() *Node {
 	return &c
 }
 
-// restore opens the panes of a saved layout. It leaves out what is broken in it rather than refusing the rest.
-func (l *Layout) restore(s *state.Store) ([]*state.WindowState, string) {
+// restore opens the panes of a saved layout. It leaves out what is broken in it rather than refusing the rest, and returns nothing when nothing is left of it.
+func (l *Layout) restore(s *state.Store) []*state.SessionState {
+	var sessions []*state.SessionState
+	if len(l.Tabs) == 0 && s.Embedded() {
+		return []*state.SessionState{{SessionID: protocol.NewSessionID()}}
+	}
+	active := 0
 	seen := map[string]bool{}
-	var wins []*state.WindowState
 	for _, tab := range l.Tabs {
 		root := restoreNode(s, tab.Root, seen)
 		if root == nil {
@@ -182,15 +208,24 @@ func (l *Layout) restore(s *state.Store) ([]*state.WindowState, string) {
 		if tree.Contains(tab.Zoomed) {
 			win.Layout.ZoomedBlockID = tab.Zoomed
 		}
-		wins = append(wins, win)
-	}
-	active := ""
-	for i, win := range wins {
-		if i == 0 || win.WindowID == l.Active {
-			active = win.WindowID
+		group := tab.Group
+		if s.Embedded() {
+			group = ""
+		}
+		if n := len(sessions); n == 0 || sessions[n-1].Label != group {
+			sessions = append(sessions, &state.SessionState{SessionID: protocol.NewSessionID(), Label: group, ActiveWindowID: win.WindowID})
+		}
+		sess := sessions[len(sessions)-1]
+		sess.Windows = append(sess.Windows, win)
+		if win.WindowID == l.Active {
+			sess.ActiveWindowID = win.WindowID
+			active = len(sessions) - 1
 		}
 	}
-	return wins, active
+	if active < len(sessions) {
+		s.ActiveSessionID.Set(sessions[active].SessionID)
+	}
+	return sessions
 }
 
 func restoreNode(s *state.Store, n *Node, seen map[string]bool) *layout.Node {

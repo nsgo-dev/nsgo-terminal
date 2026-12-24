@@ -30,11 +30,12 @@ const (
 	PreviousTab Action = "previous-tab"
 	RenameTab   Action = "rename-tab"
 
-	SplitRight    Action = "split-right"
-	SplitDown     Action = "split-down"
-	SplitLeft     Action = "split-left"
-	SplitUp       Action = "split-up"
-	ClosePane     Action = "close-pane"
+	SplitRight Action = "split-right"
+	SplitDown  Action = "split-down"
+	SplitLeft  Action = "split-left"
+	SplitUp    Action = "split-up"
+	ClosePane  Action = "close-pane"
+	// UndoClose opens what was closed last. A pane gets the session it had if that still runs, else a new one.
 	UndoClose     Action = "undo-close"
 	FocusNext     Action = "focus-next"
 	FocusPrevious Action = "focus-previous"
@@ -84,7 +85,7 @@ func SelectTabAt(n int) Action { return Action(fmt.Sprintf("select-tab-%d", n)) 
 type Feature uint32
 
 const (
-	// FeatureTabBar is the row of tabs, for an app that lists them itself with Workspace.Tabs.
+	// FeatureTabBar is the row of tabs, for an app that lists them itself with Workspace.Tabs. The action RenameTab goes with it, as its text field is in that row: use Workspace.RenameTab.
 	FeatureTabBar Feature = 1 << iota
 	// FeatureTabs leaves a single tab, with its bar.
 	FeatureTabs
@@ -119,7 +120,7 @@ var actions = func() map[Action]actionSpec {
 		CloseTab:    {name: "client.tab.close", key: "shift+mod+w", feature: FeatureTabs},
 		NextTab:     {name: "client.tab.next", key: "shift+mod+]", feature: FeatureTabs},
 		PreviousTab: {name: "client.tab.previous", key: "shift+mod+[", feature: FeatureTabs},
-		RenameTab:   {name: "client.tab.rename", key: "mod+r", feature: FeatureTabs},
+		RenameTab:   {name: "client.tab.rename", key: "mod+r", feature: FeatureTabs | FeatureTabBar},
 
 		SplitRight:    {name: "pane.split", args: toward("right"), key: "mod+d", feature: FeatureSplits},
 		SplitDown:     {name: "pane.split", args: toward("down"), key: "shift+mod+d", feature: FeatureSplits},

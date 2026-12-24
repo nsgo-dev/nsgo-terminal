@@ -31,6 +31,13 @@ type Request struct {
 	Cols, Rows int
 }
 
+// Options are what a Conn does besides opening its session.
+type Options struct {
+	Events
+	// OrNew opens a new session when the one of the request is gone before the first connection to it.
+	OrNew bool
+}
+
 // Session is an open connection to a session.
 type Session struct {
 	ID      string
@@ -58,9 +65,12 @@ type Events struct {
 	// OnSession reports the ID the host gave the session.
 	OnSession func(id string)
 	OnExit    func(code int)
-	// OnLate reports a session that opened after the Conn was closed.
+	// OnLate reports a new session the host made for a Conn that was closed meanwhile.
 	OnLate func(id string)
 }
+
+// steady is how long a connection must have lasted for the next one to be made at once. A shorter one counts as a failed attempt: a proxy may accept connections to a server that is down.
+const steady = 5 * time.Second
 
 // maxEarlyInput bounds what is typed before the first connection.
 const maxEarlyInput = 64 << 10
@@ -73,12 +83,17 @@ var errClosed = errors.New("connection closed")
 type Conn struct {
 	open   OpenFunc
 	events Events
+	orNew  bool
 	ctx    context.Context
 	cancel context.CancelFunc
 	retry  chan struct{}
 
 	// writeMu keeps input typed before the first connection ahead of what follows it.
 	writeMu sync.Mutex
+
+	// Only the reader uses these.
+	failures int       // attempts in a row that led to no lasting connection
+	since    time.Time // when inner was opened
 
 	mu        sync.Mutex
 	req       Request
@@ -87,6 +102,7 @@ type Conn struct {
 	cellH     int
 	early     []byte
 	inject    []byte
+	replays   bool // the next output repeats what the terminal shows
 	readErr   error
 	connected bool // a connection was made at least once
 	broken    bool // inner was closed here because a write failed
@@ -94,9 +110,9 @@ type Conn struct {
 }
 
 // New returns a Conn that opens req on its first Read.
-func New(open OpenFunc, req Request, events Events) *Conn {
+func New(open OpenFunc, req Request, opts Options) *Conn {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Conn{open: open, events: events, ctx: ctx, cancel: cancel, retry: make(chan struct{}, 1), req: req}
+	return &Conn{open: open, events: opts.Events, orNew: opts.OrNew, ctx: ctx, cancel: cancel, retry: make(chan struct{}, 1), req: req}
 }
 
 // Retry opens the session now if the Conn is waiting to do so.
@@ -120,10 +136,13 @@ func (c *Conn) Close() error {
 	c.mu.Unlock()
 	c.cancel()
 	if inner != nil {
-		return inner.Close()
+		drop(inner)
 	}
 	return nil
 }
+
+// drop closes a connection without waiting for it: a WebSocket's Close waits for an answer that a dead network never brings, and the caller may be the UI thread.
+func drop(inner io.Closer) { go func() { _ = inner.Close() }() }
 
 func (c *Conn) Read(p []byte) (int, error) {
 	for {
@@ -152,10 +171,17 @@ func (c *Conn) Read(p []byte) (int, error) {
 			var n int
 			n, err = inner.Read(p)
 			if n > 0 {
-				if err != nil {
-					c.mu.Lock()
-					c.readErr = err
-					c.mu.Unlock()
+				c.mu.Lock()
+				c.readErr = err
+				replays := c.replays
+				c.replays = false
+				if replays {
+					// CAN ends an escape sequence the drop cut short, RIS resets the terminal and ED 3 drops the scrollback. Doing so only now keeps the text when a connection breaks before it brought any.
+					c.inject = append([]byte("\x18\x1bc\x1b[3J"), p[:n]...)
+				}
+				c.mu.Unlock()
+				if replays {
+					continue
 				}
 				return n, nil
 			}
@@ -176,9 +202,11 @@ func (c *Conn) ended(inner io.ReadWriteCloser, err error) bool {
 	c.inner = nil
 	c.broken = false
 	c.mu.Unlock()
-	_ = inner.Close()
 	if closed {
 		return true
+	}
+	if !broken { // Else write closed it. A host's Close need not bear being called twice.
+		drop(inner)
 	}
 	var exit *ExitError
 	switch {
@@ -191,6 +219,11 @@ func (c *Conn) ended(inner io.ReadWriteCloser, err error) bool {
 	case errors.Is(err, io.EOF) && !broken:
 		c.exit(0)
 		return true
+	}
+	if time.Since(c.since) < steady {
+		c.failures++
+	} else {
+		c.failures = 0
 	}
 	c.state(Reconnecting, err)
 	return false
@@ -211,7 +244,10 @@ func (c *Conn) state(s State, err error) {
 
 // connect opens the session, trying again until it is open, gone or the Conn is closed. It reports whether it is open.
 func (c *Conn) connect() bool {
-	for attempt := 0; ; attempt++ {
+	for {
+		if c.failures > 0 && !c.pause(backoff[min(c.failures, len(backoff))-1]) {
+			return false
+		}
 		c.mu.Lock()
 		req, connected := c.req, c.connected
 		c.mu.Unlock()
@@ -223,46 +259,93 @@ func (c *Conn) connect() bool {
 			err = errors.New("the session has no connection")
 		}
 		if err == nil {
-			err = c.install(sess)
-			if errors.Is(err, errClosed) {
-				_ = sess.Conn.Close()
-				if req.SessionID == "" && sess.ID != "" && c.events.OnLate != nil {
-					c.events.OnLate(sess.ID)
-				}
-				return false
+			if err = c.install(sess); err == nil {
+				c.since = time.Now()
+				c.state(Connected, nil)
+				return true
 			}
-			c.state(Connected, nil)
-			return true
+			_ = sess.Conn.Close()
 		}
-		if c.ctx.Err() != nil {
+		if c.ctx.Err() != nil || errors.Is(err, errClosed) {
+			if req.SessionID == "" && sess.ID != "" {
+				c.late(sess.ID)
+			}
 			return false
 		}
 		if errors.Is(err, ErrGone) {
-			c.exit(GoneCode)
+			if !c.orNew || connected || req.SessionID == "" {
+				c.exit(GoneCode)
+				return false
+			}
+			c.mu.Lock()
+			c.req.SessionID = ""
+			c.mu.Unlock()
+			continue
+		}
+		c.failures++
+		if req.SessionID == "" && sess.ID != "" {
+			// The host made the session but could not reach it. Asking for a new one again would leave this one running unseen.
+			c.mu.Lock()
+			closed := c.closed
+			if !closed {
+				c.req.SessionID = sess.ID
+			}
+			c.mu.Unlock()
+			if closed {
+				c.late(sess.ID)
+				return false
+			}
+			c.named(sess.ID)
+			req.SessionID = sess.ID
+		}
+		if req.SessionID != "" || connected {
+			c.state(Reconnecting, err)
+			continue
+		}
+		// Retrying by itself could create a session for every failure that came after the host made one.
+		c.state(Failed, err)
+		c.failures = 0
+		if !c.pause(0) {
 			return false
 		}
-		var wait <-chan time.Time
-		var timer *time.Timer
-		if req.SessionID == "" && !connected {
-			// Retrying by itself could create a session for every failure that came after the host made one.
-			c.state(Failed, err)
-		} else {
-			c.state(Reconnecting, err)
-			timer = time.NewTimer(backoff[min(attempt, len(backoff)-1)])
-			wait = timer.C
-		}
-		select {
-		case <-c.ctx.Done():
-		case <-c.retry:
-			attempt = -1
-		case <-wait:
-		}
-		if timer != nil {
-			timer.Stop()
-		}
-		if wait == nil && c.ctx.Err() == nil {
-			c.state(Connecting, nil)
-		}
+		c.state(Connecting, nil)
+	}
+}
+
+// pause waits for d, or without end when d is zero, until Retry is called. It reports false when the Conn was closed.
+func (c *Conn) pause(d time.Duration) bool {
+	var wait <-chan time.Time
+	if d > 0 {
+		timer := time.NewTimer(d)
+		defer timer.Stop()
+		wait = timer.C
+	}
+	select {
+	case <-c.ctx.Done():
+		return false
+	case <-c.retry:
+		c.failures = 0
+	case <-wait:
+	}
+	return true
+}
+
+// SessionID returns the ID the host gave the session, also when OnSession has not told yet.
+func (c *Conn) SessionID() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.req.SessionID
+}
+
+func (c *Conn) late(id string) {
+	if c.events.OnLate != nil {
+		c.events.OnLate(id)
+	}
+}
+
+func (c *Conn) named(id string) {
+	if c.events.OnSession != nil {
+		c.events.OnSession(id)
 	}
 }
 
@@ -280,10 +363,7 @@ func (c *Conn) install(sess Session) error {
 	if sess.ID != "" {
 		c.req.SessionID = sess.ID
 	}
-	if !first && !sess.Resumed {
-		// The host replays the screen, so what the terminal still shows would appear twice. CAN ends an escape sequence the drop cut short, RIS resets the terminal and ED 3 drops the scrollback.
-		c.inject = []byte("\x18\x1bc\x1b[3J")
-	}
+	c.replays = c.replays || (!first && !sess.Resumed)
 	early := c.early
 	c.early = nil
 	req, cellW, cellH := c.req, c.cellW, c.cellH
@@ -295,8 +375,8 @@ func (c *Conn) install(sess Session) error {
 	if len(early) > 0 {
 		c.write(sess.Conn, early)
 	}
-	if sess.ID != "" && c.events.OnSession != nil {
-		c.events.OnSession(sess.ID)
+	if sess.ID != "" {
+		c.named(sess.ID)
 	}
 	return nil
 }
@@ -327,13 +407,13 @@ func (c *Conn) write(inner io.ReadWriteCloser, p []byte) {
 		return
 	}
 	c.mu.Lock()
-	current := c.inner == inner
+	current := c.inner == inner && !c.broken
 	if current {
 		c.broken = true
 	}
 	c.mu.Unlock()
 	if current {
-		_ = inner.Close()
+		drop(inner)
 	}
 }
 

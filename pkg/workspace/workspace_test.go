@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -253,8 +255,11 @@ func TestLayoutAttachesToTheSameSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"s1", "s2", "s3", "s4"} {
-		if n := d.conns(id); n != 0 {
-			t.Fatalf("session %s has %d connections after the app closed; it must live on without any", id, n)
+		// Connections close in the background.
+		for deadline := time.Now().Add(wait); d.conns(id) != 0; time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("session %s has %d connections after the app closed; it must live on without any", id, d.conns(id))
+			}
 		}
 	}
 
@@ -574,4 +579,292 @@ func TestShortcutsUseTheKeyboardOfTheUser(t *testing.T) {
 			t.Errorf("no %s with a Command key: %v", want, apple)
 		}
 	}
+}
+
+// slot returns where the pane is within the workspace.
+func slot(a *nsgotest.App, id string) core.Bounds { return a.Find("id:tiled-pane-slot-" + id).Bounds() }
+
+func TestSplitGlidesToItsEndWhileTheSessionOpens(t *testing.T) {
+	d := newDaemon()
+	a, w := start(t, Options{Open: d.open, AutoFocus: true})
+	live(t, a, w, 1)
+	first, _ := w.Focused()
+	second := w.Split(Right, OpenOptions{})
+	live(t, a, w, 2) // The session gets its ID while the panes still move.
+	a.Advance(time.Second)
+	left, right := slot(a, first.ID), slot(a, second)
+	if left.Size.Width < 450 || right.Size.Width < 450 || right.Origin.X < 450 {
+		t.Fatalf("the panes stopped at %+v and %+v", left, right)
+	}
+}
+
+func typed(a *nsgotest.App, d *daemon, session, want string) {
+	a.WaitUntil(wait, func() bool { return strings.HasSuffix(d.input(session), want) })
+}
+
+func TestChangesKeepTheFocus(t *testing.T) {
+	d := newDaemon()
+	var w *Workspace
+	var settings *core.Signal[Settings]
+	a := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		settings = core.NewSignal(cx, Settings{})
+		w = New(cx, Options{Open: d.open, Settings: settings.Get, Shortcuts: map[Action]string{SplitRight: "ctrl+a |"}})
+		return core.View{
+			Style:    core.Style{Direction: core.Row, Width: core.Pct(100), Height: core.Pct(100)},
+			Children: []core.Node{core.Input{TestID: "other", Value: func() string { return "" }}, w.View()},
+		}
+	}, nsgotest.Idiom(core.IdiomDesktop), nsgotest.Size(1200, 700))
+	live(t, a, w, 1)
+	w.Focus()
+	a.Settle()
+	a.Key("a")
+	typed(a, d, "s1", "a")
+	for i, change := range []func(){
+		func() { settings.Set(Settings{FontSize: 17}) },
+		func() { w.Do(FontIncrease) },
+		func() { a.Key("mod+=") },
+		func() { settings.Set(Settings{Language: "zh", Appearance: Light}) },
+	} {
+		change()
+		a.Settle()
+		key := string(rune('b' + i))
+		a.Key(key)
+		typed(a, d, "s1", key)
+	}
+	a.Key("ctrl+a")
+	a.Key("shift+\\")
+	live(t, a, w, 2)
+	w.Do(FloatPane)
+	a.Settle()
+	a.Key("z")
+	typed(a, d, "s2", "z")
+
+	// What did not have the focus must not get it this way.
+	a.Focus("id:other")
+	settings.Set(Settings{FontSize: 20})
+	a.Settle()
+	a.Key("x")
+	a.Settle()
+	if got := d.input("s2") + d.input("s1"); strings.Contains(got, "x") {
+		t.Fatalf("the workspace took the focus: %q", got)
+	}
+}
+
+func TestEndingSessionLeavesTheFocusAlone(t *testing.T) {
+	d := newDaemon()
+	var w *Workspace
+	a := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		w = New(cx, Options{Open: d.open})
+		return core.View{
+			Style:    core.Style{Direction: core.Row, Width: core.Pct(100), Height: core.Pct(100)},
+			Children: []core.Node{core.Input{TestID: "other", Value: func() string { return "" }}, w.View()},
+		}
+	}, nsgotest.Idiom(core.IdiomDesktop), nsgotest.Size(1200, 700))
+	live(t, a, w, 1)
+	w.Split(Right, OpenOptions{})
+	live(t, a, w, 2)
+	w.Split(Right, OpenOptions{})
+	live(t, a, w, 3)
+	a.Settle()
+	a.Focus("id:other")
+	d.exit("s3", io.EOF)
+	a.WaitUntil(wait, func() bool { return len(w.Panes()) == 2 })
+	a.Settle()
+	a.Key("x")
+	a.Settle()
+	if got := d.input("s1") + d.input("s2"); got != "" {
+		t.Fatalf("a terminal took the focus and got %q", got)
+	}
+	w.Focus()
+	a.Settle()
+	d.exit("s2", io.EOF)
+	a.WaitUntil(wait, func() bool { return len(w.Panes()) == 1 })
+	a.Settle()
+	a.Key("y")
+	typed(a, d, "s1", "y")
+}
+
+func TestSessionOpenedAsTheWorkspaceGoesIsReported(t *testing.T) {
+	opening, release, orphans := make(chan struct{}), make(chan struct{}), make(chan string, 1)
+	d := newDaemon()
+	t.Run("app", func(t *testing.T) {
+		start(t, Options{OnOrphan: func(id string) { orphans <- id }, Open: func(ctx context.Context, req OpenRequest) (Session, error) {
+			close(opening)
+			<-release
+			return d.open(ctx, req)
+		}})
+		<-opening
+	})
+	close(release)
+	select {
+	case id := <-orphans:
+		if id != "s1" {
+			t.Fatalf("orphan %q", id)
+		}
+	case <-time.After(wait):
+		t.Fatal("nobody heard of the session")
+	}
+}
+
+func TestEmptyLayoutStaysEmpty(t *testing.T) {
+	d := newDaemon()
+	a, w := start(t, Options{Open: d.open, Layout: &Layout{}, Disable: FeatureTabs})
+	a.Settle()
+	if len(w.Tabs()) != 0 || len(d.opened) != 0 {
+		t.Fatalf("tabs %+v, asked for %+v", w.Tabs(), d.opened)
+	}
+	id := w.NewTab(OpenOptions{})
+	live(t, a, w, 1)
+	if p, _ := w.Focused(); id == "" || p.ID != id {
+		t.Fatalf("NewTab returned %q, the pane is %+v", id, p)
+	}
+	if id := w.NewTab(OpenOptions{}); id != "" || len(w.Tabs()) != 1 {
+		t.Fatalf("a second tab opened without FeatureTabs: %q", id)
+	}
+}
+
+func TestUndoCloseReturnsToTheSession(t *testing.T) {
+	d := newDaemon()
+	a, w := start(t, Options{Open: d.open})
+	live(t, a, w, 1)
+	w.Split(Right, OpenOptions{})
+	live(t, a, w, 2)
+	w.Do(ClosePane)
+	w.Do(UndoClose)
+	live(t, a, w, 2)
+	if len(d.sessions) != 2 {
+		t.Fatalf("%d sessions: undoing opened a new one", len(d.sessions))
+	}
+
+	w.Float(OpenOptions{})
+	live(t, a, w, 3)
+	before := w.Layout()
+	w.CloseTab(w.Tabs()[0].ID)
+	a.WaitUntil(wait, func() bool { return len(w.Panes()) == 1 })
+	w.Do(UndoClose)
+	live(t, a, w, 4)
+	got := w.Layout()
+	got.Tabs = got.Tabs[:1]
+	if !got.equal(before) {
+		t.Fatalf("undo gave %+v\nwant %+v", got, before)
+	}
+
+	// A session that ended meanwhile is replaced.
+	w.Do(ClosePane)
+	d.exit("s3", io.EOF)
+	w.Do(UndoClose)
+	live(t, a, w, 4)
+}
+
+func TestUndoCloseWithoutTabs(t *testing.T) {
+	d := newDaemon()
+	a, w := start(t, Options{Open: d.open, Disable: FeatureTabs})
+	live(t, a, w, 1)
+	w.Do(ClosePane)
+	live(t, a, w, 1)
+	w.Do(UndoClose)
+	live(t, a, w, 2)
+	if len(w.Tabs()) != 1 || len(d.sessions) != 2 {
+		t.Fatalf("%d tabs, %d sessions", len(w.Tabs()), len(d.sessions))
+	}
+}
+
+func TestNewPanesStartWhereTheActiveOneIs(t *testing.T) {
+	d := newDaemon()
+	a, w := start(t, Options{Open: d.open})
+	live(t, a, w, 1)
+	d.say("s1", "\x1b]7;file:///srv/app\x07")
+	a.WaitUntil(wait, func() bool { p, _ := w.Focused(); return p.Dir == "/srv/app" })
+	first, _ := w.Focused()
+	for i, open := range []func() string{
+		func() string { return w.Split(Down, OpenOptions{}) },
+		func() string { return w.Float(OpenOptions{}) },
+		func() string { return w.NewTab(OpenOptions{}) },
+		func() string { w.Do(SplitRight); return "" },
+	} {
+		w.FocusPane(first.ID)
+		id := open()
+		live(t, a, w, i+2)
+		d.mu.Lock()
+		req := d.opened[len(d.opened)-1]
+		d.mu.Unlock()
+		if req.Dir != "/srv/app" || (id != "" && id != req.PaneID) {
+			t.Errorf("%d: returned %q and asked for %+v", i, id, req)
+		}
+	}
+}
+
+func TestRenameWithoutTheTabBar(t *testing.T) {
+	d := newDaemon()
+	a, w := start(t, Options{Open: d.open, AutoFocus: true, Disable: FeatureTabBar})
+	live(t, a, w, 1)
+	w.Do(RenameTab)
+	a.Key("mod+r")
+	a.Settle()
+	a.Key("mod+d")
+	live(t, a, w, 2)
+	tab := w.Tabs()[0]
+	w.RenameTab(tab.ID, "Build")
+	if got := w.Tabs()[0].Title; got != "Build" {
+		t.Fatalf("title %q", got)
+	}
+	w.RenameTab(tab.ID, "")
+	if got := w.Tabs()[0].Title; got == "Build" {
+		t.Fatal("the tab kept its name")
+	}
+}
+
+// The directory of a session is one on the daemon's computer, even when this one has it too.
+func TestRemoteDirectoriesAreNotLookedUp(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".git", "HEAD"), []byte("ref: refs/heads/here\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d := newDaemon()
+	a, w := start(t, Options{Open: d.open})
+	live(t, a, w, 1)
+	d.say("s1", "\x1b]7;file://"+dir+"\x07")
+	a.WaitUntil(wait, func() bool { p, _ := w.Focused(); return p.Dir == dir })
+	time.Sleep(300 * time.Millisecond) // Weft looks in the background.
+	a.Settle()
+	if blk := w.store.ActiveBlock(); blk.GitBranch != "" {
+		t.Errorf("found branch %q", blk.GitBranch)
+	}
+}
+
+func TestPaneTellsWhyItFailed(t *testing.T) {
+	d := newDaemon()
+	d.down = true
+	a, w := start(t, Options{Open: d.open})
+	a.WaitUntil(wait, func() bool { p, _ := w.Focused(); return p.State == PaneFailed })
+	if p, _ := w.Focused(); p.Error != "no route to host" {
+		t.Fatalf("pane %+v", p)
+	}
+}
+
+func TestRestartedPaneIsNotExited(t *testing.T) {
+	d := newDaemon()
+	hold := make(chan struct{})
+	a, w := start(t, Options{KeepExited: true, Open: func(ctx context.Context, req OpenRequest) (Session, error) {
+		d.mu.Lock()
+		again := len(d.opened) > 0
+		d.mu.Unlock()
+		if again {
+			<-hold
+		}
+		return d.open(ctx, req)
+	}})
+	live(t, a, w, 1)
+	p, _ := w.Focused()
+	d.exit("s1", io.EOF)
+	a.WaitUntil(wait, func() bool { q, _ := w.Pane(p.ID); return q.State == PaneExited })
+	a.Press("id:pane-restart-" + p.ID)
+	if q, _ := w.Pane(p.ID); q.State != PaneConnecting {
+		t.Errorf("a pane that starts again is %+v", q)
+	}
+	close(hold)
+	live(t, a, w, 1)
 }

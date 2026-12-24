@@ -5,14 +5,19 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	internalapp "github.com/nsgo-dev/nsgo-terminal/internal/app"
 	"github.com/nsgo-dev/nsgo-terminal/internal/state"
+	"github.com/nsgo-dev/nsgo-terminal/internal/theme"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/client"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/config"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/server"
@@ -45,11 +50,19 @@ func acme() Options { return Options{Name: "Acme", ID: "acme-terminal", Mode: St
 
 func TestBrandedApp(t *testing.T) {
 	opts := acme()
-	opts.Settings = workspace.Settings{Appearance: workspace.Dark, DarkTheme: "Dracula", FontSize: 15}
+	colors := *theme.ResolveTerminalTheme("Dracula", true)
+	opts.Settings = workspace.Settings{Appearance: workspace.Dark, DarkTheme: "Dracula", FontSize: 15, DarkColors: &colors}
 	a, store := start(t, opts)
 	a.Find("id:terminal-active")
 	if st := store.Settings.Get(); st.DarkTheme != "Dracula" || st.FontSize != 15 {
 		t.Fatalf("settings %+v", st)
+	}
+	if store.Settings.Get().TerminalTheme(true) != &colors {
+		t.Error("the app's own colors are not used")
+	}
+	store.UpdateSettings(func(st *state.Settings) { st.DarkTheme = "GitHub Dark Default" })
+	if store.Settings.Get().TerminalTheme(true) == &colors {
+		t.Error("the user cannot choose another theme")
 	}
 	if tr := store.Strings(); tr.AppName != "Acme" || strings.Contains(tr.ScanHint, "Weft") {
 		t.Fatalf("strings %q %q", tr.AppName, tr.ScanHint)
@@ -212,4 +225,125 @@ func TestAppIsItsOwnServer(t *testing.T) {
 		t.Error("the server runs in the app")
 	}
 	_ = c.ServerStop(ctx) // It hangs up as it answers.
+}
+
+// echo is a session that shows its ID and then stays silent.
+type echo struct {
+	io.Reader
+	gone chan struct{}
+}
+
+func (e *echo) Read(p []byte) (int, error) {
+	if n, _ := e.Reader.Read(p); n > 0 {
+		return n, nil
+	}
+	<-e.gone
+	return 0, io.ErrClosedPipe
+}
+func (e *echo) Write(p []byte) (int, error) { return len(p), nil }
+func (e *echo) Close() error                { close(e.gone); return nil }
+
+// An app over sessions of its own ends those of closed panes and returns to the others when it starts again.
+func TestOwnSessionsSurviveARestart(t *testing.T) {
+	var mu sync.Mutex
+	made := 0
+	var asked, closed []string
+	var saved workspace.Layout
+	opts := acme()
+	opts.Open = func(_ context.Context, req workspace.OpenRequest) (workspace.Session, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		asked = append(asked, req.SessionID)
+		id := req.SessionID
+		if id == "" {
+			made++
+			id = fmt.Sprintf("s%d", made)
+		}
+		return workspace.Session{ID: id, Conn: &echo{strings.NewReader("hello from " + id), make(chan struct{})}}, nil
+	}
+	opts.OnClose = func(p workspace.Pane) { closed = append(closed, p.SessionID) }
+	opts.OnLayout = func(l workspace.Layout) { saved = l }
+	sessions := func() (ids []string) {
+		for _, tab := range saved.Tabs {
+			for _, n := range []*workspace.Node{tab.Root, tab.Root.First, tab.Root.Second} {
+				if n != nil && n.Pane != nil {
+					ids = append(ids, tab.Group+"/"+n.Pane.SessionID)
+				}
+			}
+		}
+		return ids
+	}
+	shows := func(a *nsgotest.App, want ...string) {
+		t.Helper()
+		a.WaitUntil(5*time.Second, func() bool { return slices.Equal(sessions(), want) })
+	}
+	t.Run("first", func(t *testing.T) {
+		a, store := start(t, opts)
+		shows(a, "Main/s1")
+		(&Window{store}).Split(workspace.Right)
+		shows(a, "Main/s1", "Main/s2")
+		store.OpenSpecialPane("browser", "Docs", "http://127.0.0.1:1", "")
+		store.Dispatch("pane.close", nil)
+		store.Dispatch("pane.close", map[string]any{"block_id": saved.Tabs[0].Root.Second.Pane.ID})
+		shows(a, "Main/s1")
+		store.CreateSession("Work")
+		shows(a, "Main/s1", "Work/s3")
+	})
+	if !slices.Contains(closed, "s2") || slices.Contains(closed, "s1") {
+		t.Fatalf("closed %q", closed)
+	}
+	opts.Layout = &saved
+	asked = nil
+	b, store := start(t, opts)
+	shows(b, "Main/s1", "Work/s3")
+	if len(store.Sessions) != 2 || store.ActiveSession().Label != "Work" || made != 3 {
+		t.Fatalf("%d sessions, active %q, made %d", len(store.Sessions), store.ActiveSession().Label, made)
+	}
+	for _, id := range asked {
+		if id == "" {
+			t.Errorf("asked for a new session: %q", asked)
+		}
+	}
+	(&Window{store}).NewTab("")
+	b.WaitUntil(5*time.Second, func() bool { return len(saved.Tabs) == 3 })
+	if title := saved.Tabs[2].Title; title != "Tab 3" {
+		t.Errorf("a new tab is called %q", title)
+	}
+}
+
+func TestOwnSessionsInSeveralWindows(t *testing.T) {
+	opts := acme()
+	opts.Open = func(context.Context, workspace.OpenRequest) (workspace.Session, error) {
+		return workspace.Session{}, errors.New("offline")
+	}
+	var saved workspace.Layout
+	opts.OnLayout = func(l workspace.Layout) { saved = l }
+	opts.Layout = &workspace.Layout{Tabs: []workspace.TabLayout{{ID: "one", Root: &workspace.Node{Pane: &workspace.PaneLayout{ID: "p", SessionID: "s"}}}}}
+	so := opts.storeOptions(nil)
+	a := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		state.NewStore(cx, so)
+		state.NewStore(cx, so)
+		return core.View{}
+	}, nsgotest.Idiom(core.IdiomDesktop))
+	a.Settle()
+	if len(saved.Tabs) != 2 || saved.Tabs[0].ID != "one" || saved.Tabs[1].Root.Pane.SessionID != "" {
+		t.Fatalf("layout %+v", saved)
+	}
+}
+
+func TestServerMessagesNameTheApp(t *testing.T) {
+	t.Setenv("ACME_TERMINAL_SOCKET", filepath.Join(t.TempDir(), "none.sock"))
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout := os.Stdout
+	os.Stdout = w
+	code, ran := acme().launcher().RunServer([]string{"server", "stop"})
+	os.Stdout = stdout
+	_ = w.Close()
+	out, _ := io.ReadAll(r)
+	if !ran || code != 0 || string(out) != "acme-terminal server is not running\n" {
+		t.Fatalf("ran %v, code %d: %q", ran, code, out)
+	}
 }

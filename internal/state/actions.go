@@ -753,8 +753,13 @@ func (s *Store) closeTabInSession(sess *SessionState, windowID string) {
 	if idx < 0 {
 		return
 	}
+	focus := s.TakesFocus()
 	w := sess.Windows[idx]
-	s.UndoStack = append(s.UndoStack, UndoEntry{SessionID: sess.SessionID, WindowID: w.WindowID, Label: w.Label, IsTab: true})
+	entry := UndoEntry{SessionID: sess.SessionID, WindowID: w.WindowID, Label: w.Label, IsTab: true}
+	if s.usesHostSessions() {
+		entry.Window, entry.Index, entry.Panes = w, idx, s.specsOf(w)
+	}
+	s.UndoStack = append(s.UndoStack, entry)
 	s.disposeWindowBlocks(w)
 	sess.Windows = append(sess.Windows[:idx], sess.Windows[idx+1:]...)
 	if len(sess.Windows) == 0 {
@@ -764,6 +769,8 @@ func (s *Store) closeTabInSession(sess *SessionState, windowID string) {
 			e.OnEmpty()
 			return
 		}
+		s.focusAway = !focus
+		defer func() { s.focusAway = false }()
 		if s.ActiveSessionID.Get() == sess.SessionID {
 			s.newTab("")
 		} else {
@@ -778,7 +785,7 @@ func (s *Store) closeTabInSession(sess *SessionState, windowID string) {
 	if sess.ActiveWindowID == windowID {
 		next := min(idx, len(sess.Windows)-1)
 		sess.ActiveWindowID = sess.Windows[next].WindowID
-		if nw := sess.Windows[next]; nw != nil && nw.Layout != nil {
+		if nw := sess.Windows[next]; focus && nw != nil && nw.Layout != nil {
 			s.focusBlockRef(nw.Layout.FocusedBlockID)
 		}
 	}
@@ -1068,18 +1075,29 @@ func (s *Store) closePaneInWindow(sess *SessionState, win *WindowState, blockID 
 	if layer == nil {
 		return
 	}
+	focus := s.TakesFocus()
 	blk := s.Blocks[blockID]
 	label := ""
 	if blk != nil {
 		label = blk.Title
 	}
-	s.UndoStack = append(s.UndoStack, UndoEntry{SessionID: sess.SessionID, WindowID: win.WindowID, Label: label, Direction: layout.DirRight})
+	entry := UndoEntry{SessionID: sess.SessionID, WindowID: win.WindowID, Label: label, Direction: layout.DirRight}
+	if s.usesHostSessions() {
+		if layer.Kind == protocol.LayerKindTiled && len(layer.Tree.BlockOrder()) == 1 {
+			s.closeTabInSession(sess, win.WindowID) // Undoing brings the whole tab back.
+			return
+		}
+		entry.Panes = []BlockSpec{specOf(blk)}
+	}
+	s.UndoStack = append(s.UndoStack, entry)
 	if layer.Kind == protocol.LayerKindFloating {
 		if len(layer.Tree.BlockOrder()) <= 1 {
 			lid := layer.LayerID
 			_, _ = win.Layout.CloseLayer(lid)
 			s.disposeBlock(blockID)
-			s.focusBlockRef(win.Layout.FocusedBlockID)
+			if focus {
+				s.focusBlockRef(win.Layout.FocusedBlockID)
+			}
 			s.bump()
 			if rs, ok := s.backend.(RemoteSyncer); ok {
 				sid := sess.SessionID
@@ -1103,7 +1121,9 @@ func (s *Store) closePaneInWindow(sess *SessionState, win *WindowState, blockID 
 	if nextFocus != "" {
 		win.Layout.FocusedBlockID = nextFocus
 		s.recordFocus(nextFocus)
-		s.focusBlockRef(nextFocus)
+		if focus {
+			s.focusBlockRef(nextFocus)
+		}
 	}
 	s.bump()
 	if rs, ok := s.backend.(RemoteSyncer); ok {
@@ -1316,6 +1336,7 @@ func (s *Store) CloseFloatingLayer(layerID string) {
 	if win == nil || win.Layout == nil {
 		return
 	}
+	focus := s.TakesFocus()
 	removed, err := win.Layout.CloseLayer(layerID)
 	if err != nil {
 		return
@@ -1323,7 +1344,9 @@ func (s *Store) CloseFloatingLayer(layerID string) {
 	for _, id := range removed {
 		s.disposeBlock(id)
 	}
-	s.focusBlockRef(win.Layout.FocusedBlockID)
+	if focus {
+		s.focusBlockRef(win.Layout.FocusedBlockID)
+	}
 	s.bump()
 	if rs, ok := s.backend.(RemoteSyncer); ok {
 		if sess := s.ActiveSession(); sess != nil {
@@ -1354,6 +1377,12 @@ func (s *Store) undoClose() {
 		return
 	}
 	entry := s.UndoStack[len(s.UndoStack)-1]
+	if s.usesHostSessions() {
+		if s.reopen(entry) {
+			s.UndoStack = s.UndoStack[:len(s.UndoStack)-1]
+		}
+		return
+	}
 	s.UndoStack = s.UndoStack[:len(s.UndoStack)-1]
 	if entry.IsTab {
 		s.newTab(entry.Label)
@@ -1426,8 +1455,11 @@ func (s *Store) disposeBlock(blockID string) {
 	if blk.Terminal != nil {
 		_ = blk.Terminal.Close()
 	}
-	if e := s.opts.Embed; e != nil && e.OnClose != nil {
-		e.OnClose(blk)
+	if s.opts.OnClose != nil {
+		if blk.Conn != nil {
+			blk.SessionID = blk.Conn.SessionID()
+		}
+		s.opts.OnClose(blk)
 	}
 }
 

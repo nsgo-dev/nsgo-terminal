@@ -56,12 +56,9 @@ type Embedding struct {
 	// AutoFocus gives the component the keyboard focus whenever it is shown.
 	AutoFocus  bool
 	KeepExited bool
-	// Restore builds the first tabs instead of a new terminal.
-	Restore func(*Store) (tabs []*WindowState, active string)
 
 	// OnEmpty runs when the last tab closed. A new tab opens when it is nil.
 	OnEmpty        func()
-	OnClose        func(*BlockState)
 	OnExit         func(*BlockState)
 	OnNotification func(blk *BlockState, title, body string)
 	OnBell         func(*BlockState)
@@ -70,10 +67,16 @@ type Embedding struct {
 
 // BlockSpec describes a pane to open.
 type BlockSpec struct {
+	BlockID   string // a new one when empty
 	SessionID string
-	Flavor    string
-	Title     string
-	Dir       string
+	// OrNew opens a new session when SessionID is gone.
+	OrNew  bool
+	Flavor string
+	Title  string
+	Dir    string
+
+	// What the built-in viewers show.
+	URL, FilePath, DiffSource string
 }
 
 // aliases maps the short names pkg/config binds to the ones menus use, so that turning an action off covers both.
@@ -107,7 +110,15 @@ func CanonicalAction(action string) string {
 
 // Allowed reports whether the host app left action on.
 func (s *Store) Allowed(action string) bool {
-	return s.opts.Allow == nil || s.command(action) != nil || s.opts.Allow(CanonicalAction(action))
+	if s.opts.Allow == nil || s.command(action) != nil || s.opts.Allow(CanonicalAction(action)) {
+		return true
+	}
+	// Without tabs there is still one, which has to come from somewhere.
+	if s.Embedded() && CanonicalAction(action) == "client.tab.new" {
+		sess := s.ActiveSession()
+		return sess == nil || len(sess.Windows) == 0
+	}
+	return false
 }
 
 // Embedded reports whether the Store is a component of a host app.
@@ -155,10 +166,20 @@ func (s *Store) Keys() core.KeyOptions {
 	return opts
 }
 
-// TakesFocus reports whether a pane may take the keyboard focus as it mounts. An embedded one must not take it from the views around the component.
+// TakesFocus reports whether a pane may take the keyboard focus as it mounts or as another one closes. An embedded one must not take it from the views around the component: a session may end while the user types in one of them.
 func (s *Store) TakesFocus() bool {
 	e := s.opts.Embed
-	return e == nil || s.autoFocus || e.Scope.HoldsFocus()
+	// A view that is mounted anew has already lost the focus it had.
+	return e == nil || s.autoFocus || e.Scope.HoldsFocus() || (s.hadFocus && core.FocusedRef(s.cx) == nil)
+}
+
+// holdFocus notes that an embedded Store has the focus, before a change that may mount its panes anew.
+func (s *Store) holdFocus() {
+	if e := s.opts.Embed; e == nil || s.hadFocus || !e.Scope.HoldsFocus() {
+		return
+	}
+	s.hadFocus = true
+	s.post(func() { s.hadFocus = false })
 }
 
 // Shown prepares an embedded Store for its view to mount.
@@ -284,7 +305,7 @@ func (b *hostBackend) OpenBlockTerminal(_ context.Context, blockID string, setti
 	if dir == "~" {
 		dir = ""
 	}
-	conn := hostconn.New(open, hostconn.Request{PaneID: blockID, SessionID: blk.SessionID, Dir: dir}, hostconn.Events{
+	conn := hostconn.New(open, hostconn.Request{PaneID: blockID, SessionID: blk.SessionID, Dir: dir}, hostconn.Options{OrNew: blk.orNew, Events: hostconn.Events{
 		OnState: func(st hostconn.State, err error) {
 			s.post(func() {
 				if b := s.Blocks[blockID]; b != nil {
@@ -306,15 +327,21 @@ func (b *hostBackend) OpenBlockTerminal(_ context.Context, blockID string, setti
 		},
 		OnExit: func(code int) { cb.OnExit(blockID, code) },
 		OnLate: func(id string) {
+			if s.closed.Load() {
+				if s.opts.OnOrphan != nil {
+					s.opts.OnOrphan(id)
+				}
+				return
+			}
 			s.post(func() {
-				if e := s.opts.Embed; e != nil && e.OnClose != nil && !s.closed.Load() {
+				if s.opts.OnClose != nil {
 					late := *blk
 					late.SessionID = id
-					e.OnClose(&late)
+					s.opts.OnClose(&late)
 				}
 			})
 		},
-	})
+	}})
 	opts.Conn = conn
 	term, err := terminal.New(opts)
 	if err != nil {
@@ -332,26 +359,40 @@ func (s *Store) ReconnectBlock(blockID string) {
 	}
 }
 
-// OpenWith runs fn, which opens a pane through an action, and gives that pane spec instead of a new terminal.
-func (s *Store) OpenWith(spec BlockSpec, fn func()) {
-	s.nextSpec = &spec
+// OpenWith runs fn, which opens a pane through an action, and gives that pane spec instead of a new terminal. It returns the ID of the pane, or an empty string when none opened.
+func (s *Store) OpenWith(spec BlockSpec, fn func()) string {
+	s.nextSpec, s.opened = &spec, ""
 	defer func() { s.nextSpec = nil }()
 	fn()
+	if s.Blocks[s.opened] == nil {
+		return ""
+	}
+	return s.opened
 }
 
-// newEmbeddedBlock opens what OpenWith asks for, or a new terminal in the directory of the active pane.
-func (s *Store) newEmbeddedBlock() *BlockState {
+// takeSpec returns what the next pane shows: what OpenWith asks for, or a new terminal. A new terminal starts in the directory of the active pane unless told otherwise.
+func (s *Store) takeSpec() BlockSpec {
 	spec := BlockSpec{}
 	if s.nextSpec != nil {
 		spec, s.nextSpec = *s.nextSpec, nil
-	} else if active := s.ActiveBlock(); active != nil {
+	}
+	if active := s.ActiveBlock(); active != nil && spec.Dir == "" && spec.SessionID == "" && spec.Flavor == "" {
 		spec.Dir = active.Pwd
 	}
-	return s.NewBlockFrom(protocol.NewBlockID(), spec)
+	return spec
 }
 
-// NewBlockFrom opens the pane spec describes under blockID.
+func (s *Store) newEmbeddedBlock() *BlockState {
+	spec := s.takeSpec()
+	return s.NewBlockFrom(spec.BlockID, spec)
+}
+
+// NewBlockFrom opens the pane spec describes under blockID, or a new ID when it is empty.
 func (s *Store) NewBlockFrom(blockID string, spec BlockSpec) *BlockState {
+	if blockID == "" {
+		blockID = protocol.NewBlockID()
+	}
+	s.opened = blockID
 	if spec.Flavor == "" {
 		return s.createBlockFrom(blockID, spec.Title, spec)
 	}
@@ -359,7 +400,7 @@ func (s *Store) NewBlockFrom(blockID string, spec BlockSpec) *BlockState {
 	if kind, ok := s.HostPane(spec.Flavor); ok && title == "" && kind.Title != nil {
 		title = kind.Title()
 	}
-	blk := s.createSpecialBlockWithID(blockID, spec.Flavor, title, "", "", "", spec.Dir)
+	blk := s.createSpecialBlockWithID(blockID, spec.Flavor, title, spec.URL, spec.FilePath, spec.DiffSource, spec.Dir)
 	blk.SessionID = spec.SessionID
 	return blk
 }
@@ -393,16 +434,87 @@ func (s *Store) WindowTitle(w *WindowState) string {
 // Closed reports whether the Store has been shut down.
 func (s *Store) Closed() bool { return s.closed.Load() }
 
-// firstWindows builds the tabs an embedded Store starts with and names the active one.
-func (s *Store) firstWindows() ([]*WindowState, string) {
-	if restore := s.opts.Embed.Restore; restore != nil {
-		s.opts.Embed.Restore = nil // A later start is an empty one.
-		if wins, active := restore(s); len(wins) > 0 {
-			return wins, active
+// startSessions restores what the Store is to start with, or else opens a new terminal.
+func (s *Store) startSessions(label string) {
+	if s.opts.Restore != nil {
+		if sessions := s.opts.Restore(s); len(sessions) > 0 {
+			s.Sessions = append(s.Sessions, sessions...)
+			for _, sess := range sessions {
+				s.sessionSeq++
+				s.tabSeq += len(sess.Windows)
+			}
+			if core.Untracked(s.cx, s.ActiveSessionID.Get) == "" {
+				s.ActiveSessionID.Set(sessions[0].SessionID)
+			}
+			s.bump()
+			return
 		}
 	}
-	win := s.newEmbeddedWindow()
-	return []*WindowState{win}, win.WindowID
+	s.CreateSession(label)
+}
+
+// specOf describes a pane that closes, to open it again. The session may still run: closing a pane only detaches from it.
+func specOf(blk *BlockState) BlockSpec {
+	if blk == nil {
+		return BlockSpec{}
+	}
+	spec := BlockSpec{
+		BlockID: blk.BlockID, SessionID: blk.SessionID, OrNew: true, Flavor: blk.Flavor, Title: blk.Title, Dir: blk.Pwd,
+		URL: blk.URL, FilePath: blk.FilePath, DiffSource: blk.DiffSource,
+	}
+	if blk.Conn != nil {
+		spec.SessionID = blk.Conn.SessionID()
+	}
+	if blk.Exited {
+		spec.SessionID = ""
+	}
+	return spec
+}
+
+func (s *Store) specsOf(w *WindowState) []BlockSpec {
+	var specs []BlockSpec
+	for _, layer := range w.Layout.AllLayers() {
+		for _, id := range layer.Tree.BlockOrder() {
+			specs = append(specs, specOf(s.Blocks[id]))
+		}
+	}
+	return specs
+}
+
+// reopen brings back what was closed, attached to the sessions it had, and reports whether the host app's features allow it.
+func (s *Store) reopen(entry UndoEntry) bool {
+	if len(entry.Panes) == 0 {
+		return false
+	}
+	if !entry.IsTab || !s.Allowed("client.tab.new") {
+		if !s.Allowed("pane.split") {
+			return false
+		}
+		s.nextSpec = &entry.Panes[0]
+		defer func() { s.nextSpec = nil }()
+		s.splitPane(layout.DirRight)
+		return true
+	}
+	sess := s.ActiveSession()
+	for _, other := range s.Sessions {
+		if other.SessionID == entry.SessionID {
+			sess = other
+		}
+	}
+	if sess == nil {
+		return false
+	}
+	for _, spec := range entry.Panes {
+		s.NewBlockFrom(spec.BlockID, spec)
+	}
+	win := entry.Window
+	sess.Windows = slices.Insert(sess.Windows, min(entry.Index, len(sess.Windows)), win)
+	sess.ActiveWindowID = win.WindowID
+	s.ActiveSessionID.Set(sess.SessionID)
+	s.recordFocus(win.Layout.FocusedBlockID)
+	s.focusBlockRef(win.Layout.FocusedBlockID)
+	s.bump()
+	return true
 }
 
 func (s *Store) newEmbeddedWindow() *WindowState {

@@ -5,6 +5,8 @@ package launch
 import (
 	"context"
 	"flag"
+	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -117,6 +119,7 @@ func (a App) RunServer(args []string) (code int, ran bool) {
 			}
 			return os.Getenv(a.Env(own))
 		},
+		Name:        a.ID,
 		Version:     a.Version,
 		ServerHooks: daemon.Build{Version: a.Version}.Hooks(),
 	}
@@ -164,9 +167,11 @@ func (a App) EnsureServer(sockPath, wsAddr, token string) bool {
 	if a.reaches(sockPath, 600*time.Millisecond) {
 		return true
 	}
-	if a.startInBackground(sockPath, wsAddr, token) {
+	err := a.startInBackground(sockPath, wsAddr, token)
+	if err == nil {
 		return true
 	}
+	log.Printf("%s: no server in the background, so terminals end with this app: %v", a.ID, err)
 
 	stateDir := filepath.Dir(sockPath)
 	start := func(ws string) bool {
@@ -206,7 +211,7 @@ func (a App) reaches(sockPath string, timeout time.Duration) bool {
 }
 
 // startInBackground starts a server that goes on when the app is closed or updated.
-func (a App) startInBackground(sockPath, wsAddr, token string) bool {
+func (a App) startInBackground(sockPath, wsAddr, token string) error {
 	if wsAddr == "" {
 		wsAddr = a.Listen
 	}
@@ -214,11 +219,14 @@ func (a App) startInBackground(sockPath, wsAddr, token string) bool {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
 		_, err := daemon.Start(ctx, cli.ServerRunOptions{SocketPath: sockPath, WSAddr: wsAddr, Token: token, ConfigPath: a.configPath()})
-		return err == nil && a.reaches(sockPath, 800*time.Millisecond)
+		if err != nil {
+			return err
+		}
+		return a.reached(sockPath)
 	}
 	bin := findServerCommand(a.ServerCommand)
 	if bin == "" {
-		return false
+		return fmt.Errorf("%s is not installed", a.ServerCommand)
 	}
 	args := []string{"--socket", sockPath, "server", "start"}
 	if wsAddr != "" {
@@ -233,5 +241,15 @@ func (a App) startInBackground(sockPath, wsAddr, token string) bool {
 	if libPath := bundledGhosttyVT(); libPath != "" {
 		cmd.Env = append(os.Environ(), "NSGO_GHOSTTY_VT="+libPath)
 	}
-	return cmd.Run() == nil && a.reaches(sockPath, 800*time.Millisecond)
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("%s server start: %w", bin, err)
+	}
+	return a.reached(sockPath)
+}
+
+func (a App) reached(sockPath string) error {
+	if !a.reaches(sockPath, 800*time.Millisecond) {
+		return fmt.Errorf("no answer on %s", sockPath)
+	}
+	return nil
 }

@@ -47,7 +47,7 @@ func main() {
 - **`ID` 让各应用互不干扰。** `acme-terminal` 的配置位于 `~/.config/acme-terminal`，拥有自己的服务端 socket，以及 `ACME_TERMINAL_SOCKET` 等环境变量，绝不会触碰用户的 Weft。
 - 默认的 **`app.Persistent`** 在后台服务端中运行 Shell，关闭应用后它们仍会继续；该服务端由应用启动自身的可执行文件充当。**`app.Standalone`** 则在应用内运行 Shell。
 - **`Panes`** 把你自己绘制的窗格加入命令面板与分屏。
-- **`Open`** 用你自己的会话替代本地 Shell，见下文。
+- **`Open`** 用你自己的会话替代本地 Shell，见下文。此时 `OnClose`、`Layout`、`OnLayout` 与 `OnOrphan` 的作用与工作区中相同。
 
 :::note[配对链接]
 配对使用 `weft:` 协议的链接。要打开它们，请在 `nsgo.yaml` 的 `url_schemes` 中声明；或者关闭 `app.FeaturePairing`，此后服务端不再接受任何网络连接。
@@ -89,21 +89,28 @@ workspace.Options{
 		}
 		return workspace.Session{ID: id, Conn: conn}, err
 	},
-	OnClose: func(pane workspace.Pane) { daemon.Kill(pane.SessionID) },
+	OnClose: func(pane workspace.Pane) {
+		if pane.SessionID != "" { // 窗格可能在得到会话之前就被关闭。
+			daemon.Kill(pane.SessionID)
+		}
+	},
+	OnOrphan: daemon.Kill,
 }
 ```
 
 - **尺寸**：连接若带有 `Resize(cols, rows int) error` 或 `ResizePixels(cols, rows, cellWidth, cellHeight int) error` 方法，就会收到每次尺寸变化。
 - **输出**：新连接先发送会话当前的屏幕内容。如果它恰好从上次中断处继续，请设置 `Resumed`。
 - **结束**：`io.EOF` 表示会话结束，`*workspace.ExitError` 附带退出码。遇到其他错误时，窗格保留位置与文字，并重新连接同一个会话。
-- **生命周期**：关闭连接只是分离。除非你在 `OnClose` 中结束会话，否则它会比视图、工作区和你的应用活得更久；`OnClose` 仅在窗格被关闭时运行。
-- **附着**：`terminals.Split(workspace.Right, workspace.OpenOptions{SessionID: id})` 显示一个已经存在的会话。
+- **失败**：如果新会话已经创建却无法连接，请像上面那样把它的 ID 与错误一起返回。窗格随后会尝试连接这个会话，而不是再要一个新的。`Pane.Error` 说明出错原因。
+- **生命周期**：关闭连接只是分离。除非你在 `OnClose` 中结束会话，否则它会比视图、工作区和你的应用活得更久；`OnClose` 仅在窗格被关闭时运行。工作区消失时仍在创建的会话会交给 `OnOrphan`，因为任何已保存的布局都无法记录它。
+- **撤销**：`UndoClose` 会请求被关闭窗格原来的会话；当 `Open` 返回 `ErrSessionGone` 时，改为请求新会话。
+- **附着**：`terminals.Split(workspace.Right, workspace.OpenOptions{SessionID: id})` 显示一个已经存在的会话，并返回其窗格的 ID。
 
 当应用得知网络恢复时，调用 `Reconnect`。
 
 ### 保存布局
 
-`OnLayout` 会给出一个可以存为 JSON 的 `Layout`。把它传回 `Options.Layout`，即可恢复标签页、分屏与浮动窗格，并让每个窗格附着到原来的会话。
+`OnLayout` 会给出一个可以存为 JSON 的 `Layout`。把它传回 `Options.Layout`，即可恢复标签页、分屏与浮动窗格，并让每个窗格附着到原来的会话。没有标签页的布局会恢复为空的工作区。
 
 ### 融入你的应用
 

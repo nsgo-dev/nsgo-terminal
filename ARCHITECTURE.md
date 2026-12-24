@@ -43,7 +43,7 @@ apps/terminal (NSGo GUI)          cmd/weft (CLI)
 - Everything compiles with `CGO_ENABLED=0` for macOS, Windows, Linux, Android arm64 and `js/wasm`. Platform code uses build tags, as in `internal/launch`.
 - Weft gets no private entry into the UI: what it needs that another app could not have belongs in `app.Options`. `internal/state.Store` stays internal, because its fields follow Weft's screens.
 - An embedded workspace never writes to disk, starts a server, reads configuration or changes its app's window, menus or badge. Features are turned off by action name in one place, `Store.Allowed`.
-- A host's session belongs to the host. Closing its connection detaches, and only `workspace.Options.OnClose` tells the host that the user is done with it.
+- A host's session belongs to the host. Closing its connection detaches, and only `workspace.Options.OnClose` tells the host that the user is done with it; `OnOrphan` tells of one that no pane got in time.
 - Lua configuration runs sandboxed. A GUI client refuses UI actions sent by other clients unless the user enables `allow_remote_control`.
 - Release signing secrets are used only in `.github/workflows/release.yml`; pull request CI builds unsigned.
 

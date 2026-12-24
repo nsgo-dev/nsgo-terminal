@@ -40,7 +40,7 @@ const (
 // Settings are the appearance and the language of a workspace. The zero value looks like Weft and follows the app's appearance and language.
 type Settings struct {
 	Appearance Appearance
-	// DarkTheme and LightTheme are names of Ghostty themes. DarkColors and LightColors win over them.
+	// DarkTheme and LightTheme are names of Ghostty themes. DarkColors and LightColors win over them, in an app made with pkg/app until the user chooses another theme.
 	DarkTheme, LightTheme   string
 	DarkColors, LightColors *terminal.Theme
 	// AppColors draws tabs, headers and menus in the colors of the app's NSGo theme. Otherwise their colors come from the terminal theme.
@@ -79,6 +79,13 @@ func (s Settings) apply(st *state.Settings) {
 		st.LightTheme = s.LightTheme
 	}
 	st.CustomDark, st.CustomLight = s.DarkColors, s.LightColors
+	st.CustomDarkFor, st.CustomLightFor = "", ""
+	if s.DarkColors != nil {
+		st.CustomDarkFor = st.DarkTheme
+	}
+	if s.LightColors != nil {
+		st.CustomLightFor = st.LightTheme
+	}
 	st.TintWithTheme = !s.AppColors
 	st.FontFamily = s.FontFamily
 	st.FontSize = defaults.FontSize

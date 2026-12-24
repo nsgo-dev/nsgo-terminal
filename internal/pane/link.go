@@ -61,7 +61,7 @@ func (v View) renderLinkBar(blk *state.BlockState) core.Node {
 							store.StatusRev.Get()
 							tr := store.Strings()
 							if blk.Link == hostconn.Failed {
-								return tr.ConnectionLost + " · " + blk.LinkError
+								return blk.LinkError // There was no connection to lose.
 							}
 							return tr.ConnectionLost + " · " + tr.Reconnecting
 						},

@@ -47,7 +47,7 @@ Run it with `go tool nsgo dev`, and package it with `go tool nsgo build` and an 
 - **`ID` keeps apps apart.** `acme-terminal` has its configuration in `~/.config/acme-terminal`, its own server socket, and variables such as `ACME_TERMINAL_SOCKET`. It never touches the user's Weft.
 - **`app.Persistent`**, the default, runs shells in a background server, so they survive closing the app. The app starts its own executable as that server. **`app.Standalone`** runs them in the app.
 - **`Panes`** adds panes you draw yourself to the command palette and the splits.
-- **`Open`** replaces local shells with sessions of your own, as described below.
+- **`Open`** replaces local shells with sessions of your own, as described below. `OnClose`, `Layout`, `OnLayout` and `OnOrphan` then work as they do for a workspace.
 
 :::note[Pairing links]
 Pairing uses links with the scheme `weft:`. Declare it under `url_schemes` in `nsgo.yaml` to open them, or turn off `app.FeaturePairing`, after which the server accepts no network connections.
@@ -89,21 +89,28 @@ workspace.Options{
 		}
 		return workspace.Session{ID: id, Conn: conn}, err
 	},
-	OnClose: func(pane workspace.Pane) { daemon.Kill(pane.SessionID) },
+	OnClose: func(pane workspace.Pane) {
+		if pane.SessionID != "" { // A pane may close before it has a session.
+			daemon.Kill(pane.SessionID)
+		}
+	},
+	OnOrphan: daemon.Kill,
 }
 ```
 
 - **Size**: a connection with a method `Resize(cols, rows int) error` or `ResizePixels(cols, rows, cellWidth, cellHeight int) error` hears about every change.
 - **Output**: a new connection sends the session's current screen first. Set `Resumed` when it goes on exactly where the last one stopped.
 - **End**: `io.EOF` ends the session, `*workspace.ExitError` with a code. After any other error the pane keeps its place and its text, and connects to the same session again.
-- **Lifetime**: closing a connection only detaches. A session outlives its view, the workspace and your app unless you end it in `OnClose`, which runs only when a pane is closed.
-- **Attaching**: `terminals.Split(workspace.Right, workspace.OpenOptions{SessionID: id})` shows a session that exists already.
+- **Failure**: when a new session was made but could not be reached, return its ID with the error, as above. The pane then tries to reach that session instead of asking for another new one. `Pane.Error` says what went wrong.
+- **Lifetime**: closing a connection only detaches. A session outlives its view, the workspace and your app unless you end it in `OnClose`, which runs only when a pane is closed. `OnOrphan` gets a session that was still being made as the workspace went away, which no saved layout can name.
+- **Undo**: `UndoClose` asks for the session the closed pane had, and for a new one when `Open` answers `ErrSessionGone`.
+- **Attaching**: `terminals.Split(workspace.Right, workspace.OpenOptions{SessionID: id})` shows a session that exists already and returns the ID of its pane.
 
 Call `Reconnect` when your app learns that the network is back.
 
 ### Saving the Layout
 
-`OnLayout` gives you a `Layout` to store as JSON. Passed back in `Options.Layout`, it restores tabs, splits and floating panes, each attached to its session.
+`OnLayout` gives you a `Layout` to store as JSON. Passed back in `Options.Layout`, it restores tabs, splits and floating panes, each attached to its session. A layout without tabs restores an empty workspace.
 
 ### Fitting In
 
