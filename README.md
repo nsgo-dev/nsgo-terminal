@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  A persistent, server-client terminal and multiplexer for macOS, Windows, Linux, iOS, Android and the web.
+  A persistent, server-client terminal and multiplexer for macOS, Windows, Linux, iOS, Android and the web, and the Go packages behind it, which you can use to build your own terminal app.
   Built with <a href="https://github.com/nsgo-dev/nsgo">NSGo</a> and <code>libghostty-vt</code>, in pure Go.
 </p>
 
@@ -29,22 +29,6 @@
 - Built-in browser, Git diff, Markdown and file viewer panes beside your terminals.
 - Lua 5.1 configuration with modal keymaps, workspace recipes and Ghostty, Kitty or Alacritty import.
 - Remote servers over TCP, WebSocket or SSH, with file copy and port forwarding.
-
-## Build your own
-
-This repository is both a finished app and a set of Go packages. A complete terminal app under your own name takes one call:
-
-```go
-package main
-
-import "github.com/nsgo-dev/nsgo-terminal/pkg/app"
-
-func main() {
-	app.Run(app.Options{Name: "Acme Terminal", ID: "acme-terminal"})
-}
-```
-
-To place terminals beside other UI in an existing NSGo app, use `pkg/workspace`: tabs, nested splits and floating panes whose sessions can come from any `io.ReadWriteCloser`. The [embedding guide](docs/public/en/embed.md) covers both, and [examples](examples) has a runnable app for each.
 
 ## Install
 
@@ -93,6 +77,51 @@ curl -fsSL https://raw.githubusercontent.com/nsgo-dev/nsgo-terminal/main/scripts
 4. Pair a phone with `weft pair open`, or import an existing config with `weft import ghostty --apply`.
 
 Run `weft help` for every command; the [guides](docs/public/en/index.md) cover configuration, agents and mobile pairing.
+
+## Build your own terminal app
+
+Weft is built from the Go packages in this repository, and your NSGo app can import the same ones:
+
+| You want | Import |
+| --- | --- |
+| A finished terminal app under your own name | `pkg/app` |
+| Terminals with tabs and splits inside your own app | `pkg/workspace` |
+| Only the server, client, protocol or layout | The other packages under `pkg/` |
+
+```sh
+go get github.com/nsgo-dev/nsgo-terminal@main
+go get -tool github.com/nsgo-dev/nsgo/cmd/nsgo
+```
+
+A complete terminal app takes one call. It keeps its own configuration, server and data, apart from the user's Weft:
+
+```go
+package main
+
+import "github.com/nsgo-dev/nsgo-terminal/pkg/app"
+
+func main() {
+	app.Run(app.Options{Name: "Acme Terminal", ID: "acme-terminal"})
+}
+```
+
+You can add commands and panes, set the default theme and turn features off through `app.Options`.
+
+To place terminals beside your own UI, add a workspace. It has tabs, nested splits, floating panes, find and shortcuts:
+
+```go
+func Root(cx *core.Scope) core.Node {
+	terminals := workspace.New(cx, workspace.Options{AutoFocus: true})
+	return core.View{
+		Style:    core.Style{Direction: core.Row, Width: core.Pct(100), Height: core.Pct(100)},
+		Children: []core.Node{sidebar(terminals), terminals.View()},
+	}
+}
+```
+
+Panes run the user's shell by default. Set `Options.Open` to connect them to any `io.ReadWriteCloser` instead, such as a session on a remote server. This also works on phones and the web.
+
+Read the [embedding guide](docs/public/en/embed.md) for sessions, saved layouts and settings. Run `go tool nsgo dev` in [`examples/minimal`](examples/minimal) or [`examples/embedded`](examples/embedded) to try each one.
 
 ## Development
 
