@@ -5,17 +5,17 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo-terminal/internal/menu"
+	"github.com/nsgo-dev/nsgo-terminal/internal/motion"
+	"github.com/nsgo-dev/nsgo-terminal/internal/state"
+	"github.com/nsgo-dev/nsgo-terminal/internal/theme"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
 	"github.com/nsgo-dev/nsgo/base/terminal"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
 	uiterminal "github.com/nsgo-dev/nsgo/ui/terminal"
-	"github.com/nsgo-dev/nsgo-terminal/internal/menu"
-	"github.com/nsgo-dev/nsgo-terminal/internal/motion"
-	"github.com/nsgo-dev/nsgo-terminal/internal/state"
-	"github.com/nsgo-dev/nsgo-terminal/internal/theme"
-	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
 )
 
 // View renders a single terminal pane: compact header, Ghostty VT view,

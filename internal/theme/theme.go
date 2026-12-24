@@ -3,10 +3,10 @@ package theme
 import (
 	"sync"
 
+	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
 	"github.com/nsgo-dev/nsgo/base/terminal"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
-	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
 )
 
 type themeCacheKey struct {

@@ -58,7 +58,7 @@ func (s *Store) OpenPairModal() {
 	cb := s.clientBackend()
 	if cb == nil || !cb.Connected() {
 		if core.Untracked(s.cx, s.PairingStatus.Get) == nil {
-			s.PairingError.Set("Connect to a "+s.AppName()+" server with WebSocket enabled to pair mobile devices.")
+			s.PairingError.Set("Connect to a " + s.AppName() + " server with WebSocket enabled to pair mobile devices.")
 		}
 		return
 	}
@@ -125,7 +125,7 @@ func (s *Store) RefreshPairingStatus() {
 func (s *Store) OpenPairingSession() {
 	cb := s.clientBackend()
 	if cb == nil || !cb.Connected() {
-		s.PairingError.Set("Connect to a "+s.AppName()+" server with WebSocket enabled to generate a QR code.")
+		s.PairingError.Set("Connect to a " + s.AppName() + " server with WebSocket enabled to generate a QR code.")
 		return
 	}
 	s.PairingError.Set("")

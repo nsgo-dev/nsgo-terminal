@@ -12,8 +12,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/nsgo-dev/nsgo/base/terminal"
-	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo-terminal/internal/hostconn"
 	"github.com/nsgo-dev/nsgo-terminal/internal/i18n"
 	"github.com/nsgo-dev/nsgo-terminal/internal/theme"
@@ -23,6 +21,8 @@ import (
 	"github.com/nsgo-dev/nsgo-terminal/pkg/layout"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/osc"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
+	"github.com/nsgo-dev/nsgo/base/terminal"
+	"github.com/nsgo-dev/nsgo/core"
 )
 
 // SidebarTab selects the sidebar mode.
