@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/weft-app/pkg/protocol"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
 )
 
 func runCLI(t *testing.T, srv *fakeWeftServer, args ...string) (int, string, string) {

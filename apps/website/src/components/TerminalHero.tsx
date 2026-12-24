@@ -27,7 +27,7 @@ const TABS: HeroTab[] = [
 		label: '1: claude',
 		host: 'unix://weft.sock',
 		blockId: 'blk_01j9',
-		cwd: '~/weft-app',
+		cwd: '~/nsgo-terminal',
 		state: 'working',
 		statusText: { en: 'working · OSC 7501', zh: '运行中 · OSC 7501' },
 		lines: [
@@ -46,7 +46,7 @@ const TABS: HeroTab[] = [
 		label: '2: weft cli',
 		host: 'unix://weft.sock',
 		blockId: 'blk_01ja',
-		cwd: '~/weft-app',
+		cwd: '~/nsgo-terminal',
 		state: 'done',
 		statusText: { en: 'done · exit 0', zh: '已完成 · 退出码 0' },
 		lines: [

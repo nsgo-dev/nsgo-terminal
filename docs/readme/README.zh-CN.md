@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/nsgo-dev/weft-app/releases/latest"><img alt="版本" src="https://img.shields.io/github/v/release/nsgo-dev/weft-app"></a>
+  <a href="https://github.com/nsgo-dev/nsgo-terminal/releases/latest"><img alt="版本" src="https://img.shields.io/github/v/release/nsgo-dev/nsgo-terminal"></a>
   <a href="../../LICENSE"><img alt="许可证" src="https://img.shields.io/badge/license-MIT-blue"></a>
 </p>
 
@@ -32,7 +32,7 @@
 
 ## 安装
 
-从 [GitHub Releases](https://github.com/nsgo-dev/weft-app/releases/latest) 下载对应平台的应用。每个版本都附带以下产物及 SHA-256 校验文件：
+从 [GitHub Releases](https://github.com/nsgo-dev/nsgo-terminal/releases/latest) 下载对应平台的应用。每个版本都附带以下产物及 SHA-256 校验文件：
 
 | 平台 | 发布产物 |
 | --- | --- |
@@ -48,7 +48,7 @@
 在 macOS 或 Linux 上只安装 CLI：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/nsgo-dev/weft-app/main/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/nsgo-dev/nsgo-terminal/main/scripts/install.sh | sh
 ```
 
 ## 快速上手

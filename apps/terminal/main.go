@@ -3,7 +3,7 @@ package main
 import (
 	"github.com/nsgo-dev/nsgo"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/weft-app/apps/terminal/internal/app"
+	"github.com/nsgo-dev/nsgo-terminal/internal/app"
 )
 
 func main() {

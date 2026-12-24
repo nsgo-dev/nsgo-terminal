@@ -9,8 +9,8 @@ import (
 	"strings"
 	"text/tabwriter"
 
-	"github.com/nsgo-dev/weft-app/pkg/agent"
-	"github.com/nsgo-dev/weft-app/pkg/protocol"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/agent"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
 )
 
 // cmdStatus reports explicit OSC 7501 program/agent status to the current Weft

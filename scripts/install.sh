@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-REPO="nsgo-dev/weft-app"
+REPO="nsgo-dev/nsgo-terminal"
 INSTALL_DIR="${WEFT_INSTALL_DIR:-$HOME/.local/bin}"
 VERSION="${WEFT_VERSION:-latest}"
 

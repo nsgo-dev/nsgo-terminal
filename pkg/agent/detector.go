@@ -7,7 +7,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/nsgo-dev/weft-app/pkg/protocol"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
 )
 
 // MarkKind mirrors OSC 133 semantic prompt/command boundaries without importing

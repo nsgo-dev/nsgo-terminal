@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/weft-app/pkg/protocol"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
 )
 
 // Pairing JSON-RPC method names shared between pkg/client and pkg/server.

@@ -5,7 +5,7 @@ package main
 import (
 	"os"
 
-	"github.com/nsgo-dev/weft-app/apps/terminal/internal/state"
+	"github.com/nsgo-dev/nsgo-terminal/internal/state"
 )
 
 func launchOptions() state.Options {

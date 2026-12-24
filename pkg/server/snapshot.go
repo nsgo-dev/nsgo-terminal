@@ -5,7 +5,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/nsgo-dev/weft-app/pkg/layout"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/layout"
 )
 
 type workspaceSnapshot struct {

@@ -15,8 +15,8 @@ description: 安装 Weft、启动持久化服务端守护进程、运行原生�
 克隆仓库并编译统一的 `weft` CLI 与持久化服务端二进制：
 
 ```bash
-git clone https://github.com/nsgo-dev/weft-app.git
-cd weft-app
+git clone https://github.com/nsgo-dev/nsgo-terminal.git
+cd nsgo-terminal
 
 # 编译纯 Go 零 cgo 的 CLI 与无头服务端二进制
 CGO_ENABLED=0 go build -o ./bin/weft ./cmd/weft

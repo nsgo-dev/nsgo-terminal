@@ -5,7 +5,7 @@ import site from './site.config.ts';
 const dev = process.argv.includes('dev');
 
 export default defineConfig({
-	base: process.env.BASE ?? (dev ? '/' : '/weft-app/'),
+	base: process.env.BASE ?? (dev ? '/' : '/nsgo-terminal/'),
 	ssr: {
 		noExternal: ['@tanstack/solid-router', '@tanstack/solid-start'],
 	},

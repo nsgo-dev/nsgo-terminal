@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/weft-app/pkg/agent"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/agent"
 )
 
 func TestCLIAgentListAndHooksInstall(t *testing.T) {

@@ -7,7 +7,7 @@ import (
 	"io"
 	"sync"
 
-	"github.com/nsgo-dev/weft-app/pkg/protocol"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
 )
 
 // Compile-time checks verifying MirrorConn plugs 1:1 into NSGo's

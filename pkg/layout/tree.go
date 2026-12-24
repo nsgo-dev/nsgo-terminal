@@ -5,7 +5,7 @@ import (
 	"math"
 	"strings"
 
-	"github.com/nsgo-dev/weft-app/pkg/protocol"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
 )
 
 // Axis identifies how a split node divides its rectangle.

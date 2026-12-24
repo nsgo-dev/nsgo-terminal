@@ -1,6 +1,6 @@
 import { defineSite } from 'nsgo-website/config';
 
-const repo = 'https://github.com/nsgo-dev/weft-app';
+const repo = 'https://github.com/nsgo-dev/nsgo-terminal';
 
 const luaSnippet = `-- ~/.config/weft/init.lua
 -- Live GUI settings (weft.set is an identical alias)

@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/nsgo-dev/weft-app/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/nsgo-dev/weft-app"></a>
+  <a href="https://github.com/nsgo-dev/nsgo-terminal/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/nsgo-dev/nsgo-terminal"></a>
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-blue"></a>
 </p>
 
@@ -32,7 +32,7 @@
 
 ## Install
 
-Download the app for your platform from [GitHub Releases](https://github.com/nsgo-dev/weft-app/releases/latest). Each release ships these assets with SHA-256 checksums:
+Download the app for your platform from [GitHub Releases](https://github.com/nsgo-dev/nsgo-terminal/releases/latest). Each release ships these assets with SHA-256 checksums:
 
 | Platform | Release assets |
 | --- | --- |
@@ -48,7 +48,7 @@ The mobile and web clients connect to a Weft server running elsewhere.
 To install only the CLI on macOS or Linux:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/nsgo-dev/weft-app/main/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/nsgo-dev/nsgo-terminal/main/scripts/install.sh | sh
 ```
 
 ## Getting started
