@@ -1,0 +1,9 @@
+name: Minimal
+id: dev.nsgo.terminal.minimal
+version: 0.1.0
+
+icon:
+  png: ../../apps/terminal/assets/Icon.png
+
+build:
+  output: dist
