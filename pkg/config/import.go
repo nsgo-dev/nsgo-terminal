@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+
+	"github.com/pelletier/go-toml/v2"
 )
 
 // ImportedConfig holds normalized terminal settings extracted from another terminal's config
@@ -83,7 +85,9 @@ func ImportExternalConfig(format, path string) (*ImportedConfig, error) {
 	case "kitty":
 		parseKittyConfig(string(raw), res)
 	case "alacritty":
-		parseAlacrittyConfig(string(raw), res)
+		if err := parseAlacrittyConfig(raw, res); err != nil {
+			return nil, fmt.Errorf("parse %s config %q: %w", format, path, err)
+		}
 	default:
 		return nil, fmt.Errorf("unsupported import format %q (supported: ghostty, kitty, alacritty)", format)
 	}
@@ -123,6 +127,7 @@ func (c *ImportedConfig) RenderLuaSnippet() string {
 }
 
 func parseGhosttyConfig(text string, out *ImportedConfig) {
+	familySet := false
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -136,8 +141,14 @@ func parseGhosttyConfig(text string, out *ImportedConfig) {
 		v = strings.Trim(strings.TrimSpace(v), `"'`)
 		switch k {
 		case "font-family":
-			if v != "" {
+			// Later families are fallbacks for the first, and an empty one starts the list again.
+			switch {
+			case v == "":
+				delete(out.Settings, "font_family")
+				familySet = false
+			case !familySet:
 				out.Settings["font_family"] = v
+				familySet = true
 			}
 		case "font-size":
 			if n, err := strconv.ParseFloat(v, 64); err == nil && n >= 8 && n <= 48 {
@@ -155,6 +166,7 @@ func parseGhosttyConfig(text string, out *ImportedConfig) {
 				}
 			} else if v != "" {
 				out.Settings["dark_theme"] = v
+				out.Settings["light_theme"] = v
 			}
 		case "cursor-style":
 			switch strings.ToLower(v) {
@@ -220,7 +232,9 @@ func parseKittyConfig(text string, out *ImportedConfig) {
 		v := strings.TrimSpace(strings.TrimPrefix(line, fields[0]))
 		switch k {
 		case "font_family":
-			out.Settings["font_family"] = v
+			if family := kittyFontFamily(v); family != "" {
+				out.Settings["font_family"] = family
+			}
 		case "font_size":
 			if f, err := strconv.ParseFloat(v, 64); err == nil && f >= 8 && f <= 48 {
 				out.Settings["font_size"] = f
@@ -234,6 +248,10 @@ func parseKittyConfig(text string, out *ImportedConfig) {
 			case "underline":
 				out.Settings["cursor_style"] = "underline"
 			}
+		case "cursor_blink_interval":
+			if f, err := strconv.ParseFloat(strings.Fields(v)[0], 64); err == nil {
+				out.Settings["cursor_blink"] = f != 0
+			}
 		case "background_opacity":
 			if f, err := strconv.ParseFloat(v, 64); err == nil && f < 0.99 {
 				out.Settings["transparent"] = true
@@ -244,45 +262,71 @@ func parseKittyConfig(text string, out *ImportedConfig) {
 	}
 }
 
-func parseAlacrittyConfig(text string, out *ImportedConfig) {
-	section := ""
-	for _, line := range strings.Split(text, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
+// kittyFontFamily returns the family a font_family value names, plain or as kitty's family="…" pattern, and "" for kitty's default font.
+func kittyFontFamily(v string) string {
+	if _, rest, ok := strings.Cut(v, "family="); ok {
+		if quote := rest[:min(1, len(rest))]; quote == `"` || quote == "'" {
+			family, _, _ := strings.Cut(rest[1:], quote)
+			return family
 		}
-		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
-			section = strings.ToLower(strings.TrimSpace(line[1 : len(line)-1]))
-			continue
-		}
-		k, v, ok := strings.Cut(line, "=")
-		if !ok {
-			continue
-		}
-		k = strings.ToLower(strings.TrimSpace(k))
-		v = strings.Trim(strings.TrimSpace(v), `"'`)
-		switch section + "." + k {
-		case "font.normal.family", "font.family":
-			out.Settings["font_family"] = v
-		case "font.size":
-			if f, err := strconv.ParseFloat(v, 64); err == nil && f >= 8 && f <= 48 {
-				out.Settings["font_size"] = f
-			}
-		case "window.opacity":
-			if f, err := strconv.ParseFloat(v, 64); err == nil && f < 0.99 {
-				out.Settings["transparent"] = true
-			}
-		case "cursor.style.shape", "cursor.shape":
-			switch strings.ToLower(v) {
-			case "block":
-				out.Settings["cursor_style"] = "block"
-			case "beam":
-				out.Settings["cursor_style"] = "bar"
-			case "underline":
-				out.Settings["cursor_style"] = "underline"
-			}
-		}
+		family, _, _ := strings.Cut(rest, " ")
+		return family
 	}
+	if v == "auto" || v == "monospace" {
+		return ""
+	}
+	return v
+}
+
+// alacrittyCursorStyle is Alacritty's cursor style: the name of a shape, or a table with the shape and whether it blinks.
+type alacrittyCursorStyle struct{ shape, blinking string }
+
+func (c *alacrittyCursorStyle) read(v any) {
+	switch v := v.(type) {
+	case string:
+		c.shape = v
+	case map[string]any:
+		c.shape, _ = v["shape"].(string)
+		c.blinking, _ = v["blinking"].(string)
+	}
+}
+
+func parseAlacrittyConfig(raw []byte, out *ImportedConfig) error {
+	var conf struct {
+		Font struct {
+			Size   float64
+			Normal struct{ Family string }
+		}
+		Window struct{ Opacity *float64 }
+		Cursor struct{ Style any }
+	}
+	if err := toml.Unmarshal(raw, &conf); err != nil {
+		return err
+	}
+	if conf.Font.Normal.Family != "" {
+		out.Settings["font_family"] = conf.Font.Normal.Family
+	}
+	if n := conf.Font.Size; n >= 8 && n <= 48 {
+		out.Settings["font_size"] = n
+	}
+	if o := conf.Window.Opacity; o != nil && *o < 0.99 {
+		out.Settings["transparent"] = true
+	}
+	var cursor alacrittyCursorStyle
+	cursor.read(conf.Cursor.Style)
+	switch strings.ToLower(cursor.shape) {
+	case "block", "underline":
+		out.Settings["cursor_style"] = strings.ToLower(cursor.shape)
+	case "beam":
+		out.Settings["cursor_style"] = "bar"
+	}
+	switch strings.ToLower(cursor.blinking) {
+	case "on", "always":
+		out.Settings["cursor_blink"] = true
+	case "off", "never":
+		out.Settings["cursor_blink"] = false
+	}
+	return nil
 }
 
 func parseImportBool(v string) (bool, bool) {
