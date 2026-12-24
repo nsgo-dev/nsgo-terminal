@@ -1,6 +1,7 @@
 package config
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -96,5 +97,46 @@ func TestImportGhosttyKittyAlacritty(t *testing.T) {
 	aImp, err := ImportExternalConfig("alacritty", aPath)
 	if err != nil || aImp.Settings["transparent"] != true {
 		t.Fatalf("unexpected alacritty import: err=%v settings=%+v", err, aImp.Settings)
+	}
+}
+
+func TestImportConfigForms(t *testing.T) {
+	for _, tc := range []struct {
+		name, format, body string
+		want               map[string]any
+	}{
+		{"ghostty takes the first font and one theme for both appearances", "ghostty", "font-family = JetBrains Mono\nfont-family = Noto Sans CJK SC\ntheme = Dracula\n",
+			map[string]any{"font_family": "JetBrains Mono", "dark_theme": "Dracula", "light_theme": "Dracula"}},
+		{"ghostty starts the fonts again after an empty one", "ghostty", "font-family = Menlo\nfont-family = \"\"\nfont-family = Iosevka\n",
+			map[string]any{"font_family": "Iosevka"}},
+		{"kitty font pattern and steady cursor", "kitty", "font_family family=\"Fira Code\" style=Bold\ncursor_blink_interval 0\n",
+			map[string]any{"font_family": "Fira Code", "cursor_blink": false}},
+		{"kitty default font", "kitty", "font_family monospace\ncursor_blink_interval -1 ease-in\n",
+			map[string]any{"cursor_blink": true}},
+		{"alacritty comments, inline tables and cursor", "alacritty", "[font]\nsize = 14.5 # comfortable\nnormal = { family = \"JetBrains Mono\", style = \"Regular\" }\n[cursor]\nstyle = { shape = \"Beam\", blinking = \"Off\" }\n",
+			map[string]any{"font_family": "JetBrains Mono", "font_size": 14.5, "cursor_style": "bar", "cursor_blink": false}},
+		{"alacritty cursor shape alone", "alacritty", "font.size = 12\ncursor.style = \"Underline\"\n",
+			map[string]any{"font_size": 12.0, "cursor_style": "underline"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config")
+			if err := os.WriteFile(path, []byte(tc.body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			imp, err := ImportExternalConfig(tc.format, path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !maps.Equal(imp.Settings, tc.want) {
+				t.Fatalf("imported %v, want %v", imp.Settings, tc.want)
+			}
+		})
+	}
+	path := filepath.Join(t.TempDir(), "alacritty.toml")
+	if err := os.WriteFile(path, []byte("[font\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ImportExternalConfig("alacritty", path); err == nil {
+		t.Fatal("a broken Alacritty config imported without an error")
 	}
 }
