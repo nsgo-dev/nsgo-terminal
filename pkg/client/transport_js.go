@@ -10,7 +10,7 @@ import (
 	"strings"
 
 	"github.com/coder/websocket"
-	"github.com/nsgo-dev/weft-app/pkg/protocol"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
 )
 
 // DefaultSocketPath returns an empty string on js/wasm where local Unix sockets

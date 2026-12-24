@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/weft-app/pkg/protocol"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
 )
 
 func runSkillCLI(t *testing.T, env map[string]string, success bool, args ...string) string {

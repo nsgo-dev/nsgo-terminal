@@ -6,12 +6,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-terminal/internal/app"
+	"github.com/nsgo-dev/nsgo-terminal/internal/state"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
 	"github.com/nsgo-dev/nsgo/base/terminal"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
-	"github.com/nsgo-dev/weft-app/apps/terminal/internal/app"
-	"github.com/nsgo-dev/weft-app/apps/terminal/internal/state"
-	"github.com/nsgo-dev/weft-app/pkg/protocol"
 )
 
 func TestMain(m *testing.M) {
@@ -463,7 +463,7 @@ func TestVisualAcceptanceDesktop(t *testing.T) {
 	blocks := readGraph(a, store, func() []string { return store.ActiveWindow().Layout.Tiled.Tree.BlockOrder() })
 	prog := 0.72
 	scopeRun(a, store, func() {
-		store.Blocks[blocks[0]].Terminal.Feed([]byte("\x1b[1;34m~/workspace/weft\x1b[0m $ go test ./...\r\nok  \tgithub.com/nsgo-dev/weft-app/pkg/protocol\t0.12s\r\nok  \tgithub.com/nsgo-dev/weft-app/pkg/layout\t0.04s\r\n"))
+		store.Blocks[blocks[0]].Terminal.Feed([]byte("\x1b[1;34m~/workspace/weft\x1b[0m $ go test ./...\r\nok  \tgithub.com/nsgo-dev/nsgo-terminal/pkg/protocol\t0.12s\r\nok  \tgithub.com/nsgo-dev/nsgo-terminal/pkg/layout\t0.04s\r\n"))
 		store.UpdateBlockStatus(blocks[0], protocol.ProgramStatus{State: protocol.ProgramStateDone, Message: "All tests passed"})
 		store.Blocks[blocks[1]].Terminal.Feed([]byte("\x1b[1;36magent\x1b[0m refactoring split layout renderer...\r\n[72%] updating workspace.go\r\n"))
 		store.UpdateBlockStatus(blocks[1], protocol.ProgramStatus{State: protocol.ProgramStateWorking, Message: "Refactoring UI", Progress: &prog})
@@ -549,7 +549,7 @@ func TestVisualAcceptanceDesktop(t *testing.T) {
 	// 6. Terminal Inspector right drawer + Broadcast Input bar + Read-Only lock
 	scopeRun(a, store, func() {
 		blk := store.ActiveBlock()
-		blk.Terminal.Feed([]byte("deploy url: https://github.com/nsgo-dev/weft-app/pull/1\r\nfile: ./apps/terminal/internal/app/app.go:102\r\n"))
+		blk.Terminal.Feed([]byte("deploy url: https://github.com/nsgo-dev/nsgo-terminal/pull/1\r\nfile: ./internal/app/app.go:102\r\n"))
 		store.Dispatch("pane.broadcast.toggle", nil)
 		store.Dispatch("client.inspector.toggle", nil)
 	})

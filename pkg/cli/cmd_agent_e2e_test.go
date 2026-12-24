@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/weft-app/pkg/cli"
-	"github.com/nsgo-dev/weft-app/pkg/client"
-	"github.com/nsgo-dev/weft-app/pkg/protocol"
-	"github.com/nsgo-dev/weft-app/pkg/server"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/cli"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/client"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/server"
 )
 
 func TestCLIAgentStatusAndStatusRPCLiveServer(t *testing.T) {

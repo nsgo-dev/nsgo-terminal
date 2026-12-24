@@ -19,9 +19,9 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/nsgo-dev/weft-app/pkg/client"
-	"github.com/nsgo-dev/weft-app/pkg/config"
-	"github.com/nsgo-dev/weft-app/pkg/protocol"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/client"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/config"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
 )
 
 // Options configures a Weft Server daemon instance.

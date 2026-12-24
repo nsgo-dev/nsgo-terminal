@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/weft-app/pkg/cli"
-	"github.com/nsgo-dev/weft-app/pkg/protocol"
-	"github.com/nsgo-dev/weft-app/pkg/server"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/cli"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/server"
 )
 
 func runCLI(t *testing.T, ctx context.Context, envMap map[string]string, args ...string) (int, string, string) {
@@ -33,12 +33,7 @@ func runCLI(t *testing.T, ctx context.Context, envMap map[string]string, args ..
 			}
 			return os.Getenv(k)
 		},
-		ServerHooks: cli.ServerHooks{
-			RunForeground: runForeground,
-			StartDaemon:   startDaemon,
-			RunStdio:      runStdio,
-			LogsPath:      logsPath,
-		},
+		ServerHooks: newCLIApp().ServerHooks,
 	}
 	code := app.Run(ctx, args)
 	return code, stdout.String(), stderr.String()

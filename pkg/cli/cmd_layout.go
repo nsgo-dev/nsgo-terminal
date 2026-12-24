@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/nsgo-dev/weft-app/pkg/client"
-	"github.com/nsgo-dev/weft-app/pkg/protocol"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/client"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
 )
 
 func (s *runState) cmdFocus(ctx context.Context, args []string) error {

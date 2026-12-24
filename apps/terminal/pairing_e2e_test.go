@@ -10,12 +10,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-terminal/internal/app"
+	"github.com/nsgo-dev/nsgo-terminal/internal/state"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/server"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
-	"github.com/nsgo-dev/weft-app/apps/terminal/internal/app"
-	"github.com/nsgo-dev/weft-app/apps/terminal/internal/state"
-	"github.com/nsgo-dev/weft-app/pkg/protocol"
-	"github.com/nsgo-dev/weft-app/pkg/server"
 )
 
 func TestDesktopAndMobileQRPairingLiveE2E(t *testing.T) {

@@ -16,7 +16,7 @@ launch_screen:
   background: "#0D1117"
 
 release:
-  github: nsgo-dev/weft-app
+  github: nsgo-dev/nsgo-terminal
 
 apple:
   info:

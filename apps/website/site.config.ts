@@ -1,6 +1,6 @@
 import { defineSite } from 'nsgo-website/config';
 
-const repo = 'https://github.com/nsgo-dev/weft-app';
+const repo = 'https://github.com/nsgo-dev/nsgo-terminal';
 
 const luaSnippet = `-- ~/.config/weft/init.lua
 -- Live GUI settings (weft.set is an identical alias)
@@ -104,6 +104,10 @@ export default defineSite({
 			{
 				label: { en: 'Agents & Architecture', zh: 'Agent 与架构' },
 				items: ['docs/agents', 'docs/architecture'],
+			},
+			{
+				label: { en: 'Build with Weft', zh: '基于 Weft 构建' },
+				items: ['docs/embed'],
 			},
 		],
 	},

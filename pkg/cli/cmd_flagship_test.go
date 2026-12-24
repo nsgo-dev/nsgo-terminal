@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/weft-app/pkg/protocol"
-	"github.com/nsgo-dev/weft-app/pkg/server"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/server"
 )
 
 func TestCLIRecipeImportDoctorAndServerInstallDryRun(t *testing.T) {

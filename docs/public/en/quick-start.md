@@ -15,8 +15,8 @@ Get Weft running on macOS, Linux, Windows, iOS, Android, or Web/WASM in a few mi
 Clone the repository and build the unified `weft` CLI and persistent server binary:
 
 ```bash
-git clone https://github.com/nsgo-dev/weft-app.git
-cd weft-app
+git clone https://github.com/nsgo-dev/nsgo-terminal.git
+cd nsgo-terminal
 
 # Build the CLI & headless server binary (pure Go, zero cgo)
 CGO_ENABLED=0 go build -o ./bin/weft ./cmd/weft

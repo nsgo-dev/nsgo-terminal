@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/weft-app/pkg/osc"
-	"github.com/nsgo-dev/weft-app/pkg/protocol"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/osc"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
 )
 
 func TestIdentifyFromCommandAndTitle(t *testing.T) {

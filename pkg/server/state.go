@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/weft-app/pkg/config"
-	"github.com/nsgo-dev/weft-app/pkg/layout"
-	"github.com/nsgo-dev/weft-app/pkg/protocol"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/config"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/layout"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
 )
 
 type ticketKind int
@@ -420,6 +420,9 @@ func (s *Server) spawnBlock(spec blockSpawnSpec) (*blockEntry, error) {
 			creator = CreatorFile
 		default:
 			creator = CreatorTerminal
+			if strings.HasPrefix(spec.Flavor, protocol.HostFlavorPrefix) {
+				creator = spec.Flavor
+			}
 		}
 	}
 
@@ -463,7 +466,10 @@ func (s *Server) spawnBlock(spec blockSpawnSpec) (*blockEntry, error) {
 		creator = CreatorFile
 		rt = NewFileBlock(stringArg(spec.Args, "path", "file_path"))
 	default:
-		return nil, protocol.NewRPCError(protocol.ErrCodeInvalidArgument, fmt.Sprintf("unknown block creator %q", creator), nil)
+		if !strings.HasPrefix(creator, protocol.HostFlavorPrefix) {
+			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidArgument, fmt.Sprintf("unknown block creator %q", creator), nil)
+		}
+		rt = hostBlock{flavor: creator, dir: spec.Dir}
 	}
 	if err != nil {
 		return nil, protocol.NewRPCError(protocol.ErrCodeInternal, err.Error(), nil)

@@ -15,9 +15,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nsgo-dev/weft-app/pkg/client"
-	"github.com/nsgo-dev/weft-app/pkg/config"
-	"github.com/nsgo-dev/weft-app/pkg/protocol"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/client"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/config"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
 )
 
 func (s *runState) defaultConfigPath() string {
@@ -128,6 +128,13 @@ func (s *runState) cmdServerRun(ctx context.Context, args []string) error {
 	return s.app.ServerHooks.RunForeground(ctx, opts)
 }
 
+func (s *runState) name() string {
+	if s.app.Name != "" {
+		return s.app.Name
+	}
+	return "weft"
+}
+
 func (s *runState) cmdServerStart(ctx context.Context, args []string) error {
 	opts, err := s.parseServerRunOpts(args)
 	if err != nil {
@@ -148,9 +155,9 @@ func (s *runState) cmdServerStart(ctx context.Context, args []string) error {
 		return s.writeJSON(info)
 	}
 	if info.PID > 0 {
-		fmt.Fprintf(s.stdout, "weft server started (pid %d, socket %s)\n", info.PID, info.SocketPath)
+		fmt.Fprintf(s.stdout, "%s server started (pid %d, socket %s)\n", s.name(), info.PID, info.SocketPath)
 	} else {
-		fmt.Fprintf(s.stdout, "weft server started (%s)\n", info.SocketPath)
+		fmt.Fprintf(s.stdout, "%s server started (%s)\n", s.name(), info.SocketPath)
 	}
 	return nil
 }
@@ -296,7 +303,7 @@ func (s *runState) cmdServerStop(ctx context.Context, args []string) error {
 		if s.global.JSON {
 			return s.writeJSON(map[string]any{"stopped": false, "reason": "not_running"})
 		}
-		fmt.Fprintln(s.stdout, "weft server is not running")
+		fmt.Fprintf(s.stdout, "%s server is not running\n", s.name())
 		return nil
 	}
 	defer c.Close()
@@ -315,7 +322,7 @@ func (s *runState) cmdServerStop(ctx context.Context, args []string) error {
 					"block_count":   st.BlockCount,
 				})
 			}
-			fmt.Fprintf(s.stdout, "weft server busy (%d sessions, %d blocks); not stopped\n", st.SessionCount, st.BlockCount)
+			fmt.Fprintf(s.stdout, "%s server busy (%d sessions, %d blocks); not stopped\n", s.name(), st.SessionCount, st.BlockCount)
 			return nil
 		}
 	}
@@ -326,7 +333,7 @@ func (s *runState) cmdServerStop(ctx context.Context, args []string) error {
 	if s.global.JSON {
 		return s.writeJSON(map[string]any{"stopped": true})
 	}
-	fmt.Fprintln(s.stdout, "weft server stopped")
+	fmt.Fprintf(s.stdout, "%s server stopped\n", s.name())
 	return nil
 }
 

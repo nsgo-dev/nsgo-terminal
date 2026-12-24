@@ -11,11 +11,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/weft-app/pkg/client"
-	"github.com/nsgo-dev/weft-app/pkg/config"
-	"github.com/nsgo-dev/weft-app/pkg/layout"
-	"github.com/nsgo-dev/weft-app/pkg/protocol"
-	"github.com/nsgo-dev/weft-app/pkg/sysinfo"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/client"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/config"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/layout"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/sysinfo"
 )
 
 func (s *Server) dispatchRPC(ctx context.Context, cc *clientConn, msg *protocol.Message) (any, error) {

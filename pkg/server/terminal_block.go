@@ -17,13 +17,13 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/nsgo-dev/nsgo-terminal/pkg/agent"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/client"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/osc"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/shellint"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/sysinfo"
 	"github.com/nsgo-dev/nsgo/base/terminal"
-	"github.com/nsgo-dev/weft-app/pkg/agent"
-	"github.com/nsgo-dev/weft-app/pkg/client"
-	"github.com/nsgo-dev/weft-app/pkg/osc"
-	"github.com/nsgo-dev/weft-app/pkg/protocol"
-	"github.com/nsgo-dev/weft-app/pkg/shellint"
-	"github.com/nsgo-dev/weft-app/pkg/sysinfo"
 )
 
 const (

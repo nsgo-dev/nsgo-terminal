@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/weft-app/pkg/client"
-	"github.com/nsgo-dev/weft-app/pkg/protocol"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/client"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
 )
 
 // fakeWeftServer is an in-memory Weft JSON-RPC and binary stream server listening on
@@ -1537,6 +1537,9 @@ func TestLayoutCommandValidation(t *testing.T) {
 	unusedSock := filepath.Join(t.TempDir(), "unused.sock")
 	for _, args := range [][]string{
 		{"tab", "move", "--index", "0"},
+		{"tab", "move", "main", "0"},
+		{"tab", "move", "--to-session", "other"},
+		{"session", "move", "dev", "0"},
 		{"tab", "move", "--before", "2", "--index", "1"},
 		{"tab", "move", "--to", "first", "--to", "second"},
 		{"session", "move", "--after", "dev", "--before", "other"},
@@ -1582,7 +1585,7 @@ func TestResourceSubcommands(t *testing.T) {
 	cmds := [][]string{
 		{"session", "inspect", "dev", "--json"},
 		{"session", "rename", "dev", "dev2", "--json"},
-		{"session", "move", "dev2", "0", "--json"},
+		{"session", "move", "dev2", "--index", "1", "--json"},
 		{"window", "ls", "--json"},
 		{"window", "new", "tests", "-c", t.TempDir(), "--env", "VAR=a=b", "--focus", "--json"},
 		{"window", "inspect", "tests", "--json"},
@@ -1590,7 +1593,7 @@ func TestResourceSubcommands(t *testing.T) {
 		{"tab", "rename", "main", "code", "--json"},
 		{"rename", "tab", "code", "main", "--json"},
 		{"window", "rename", "main", "primary", "--json"},
-		{"window", "move", "primary", "0", "--json"},
+		{"window", "move", "primary", "--index", "1", "--json"},
 		{"window", "close", "tests", "--json"},
 		{"block", "ls", "--json"},
 		{"block", "inspect", "editor", "--json"},

@@ -238,7 +238,7 @@ weft session undo-close
 ### `weft tab` / `weft window`
 Use `weft tab` or `weft window` to manage tabs. Pass a tab ID, label or one-based position. When renaming, an explicit tab takes priority over the caller’s pane, then the active tab. `weft rename tab` is also accepted.
 
-For tab and session moves, `--index` starts at 1. Legacy positional indexes start at 0. Moving with `--to` keeps the destination’s current tab selected unless you pass `--focus`. The older `--to-session` selects the moved tab.
+For tab and session moves, `--index` starts at 1. Moving with `--to` keeps the destination’s current tab selected unless you pass `--focus`.
 
 ```bash
 weft tab new logs --env MODE=dev

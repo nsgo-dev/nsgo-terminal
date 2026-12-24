@@ -53,3 +53,4 @@ Weft 将工作区抽象为四个层次：
 - 通过[Lua 配置与快捷键](config/)定制实时配置、和弦键位、独占模式与 Ghostty 主题。
 - 查看[AI Agent 集成与 OSC 7501](agents/)，启用 8 款 Agent 状态监测与原生 Hook。
 - 深入[架构与终端镜像](architecture/)，理解服务端镜像、传输层与零 cgo 设计。
+- 用同一套 Go 包[构建自己的终端应用](embed/)。

@@ -15,14 +15,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-terminal/internal/app"
+	"github.com/nsgo-dev/nsgo-terminal/internal/launch"
+	"github.com/nsgo-dev/nsgo-terminal/internal/state"
+	weftcli "github.com/nsgo-dev/nsgo-terminal/pkg/cli"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/client"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/server"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
-	"github.com/nsgo-dev/weft-app/apps/terminal/internal/app"
-	"github.com/nsgo-dev/weft-app/apps/terminal/internal/state"
-	weftcli "github.com/nsgo-dev/weft-app/pkg/cli"
-	"github.com/nsgo-dev/weft-app/pkg/client"
-	"github.com/nsgo-dev/weft-app/pkg/protocol"
-	"github.com/nsgo-dev/weft-app/pkg/server"
 )
 
 func TestGUIConnectedToLivePersistentServerE2E(t *testing.T) {
@@ -434,7 +435,7 @@ func TestRealShellMultiTabEmbeddedServerNoDisconnect(t *testing.T) {
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	sock := filepath.Join(dir, "server.sock")
 
-	if !ensureLocalServer(sock, "127.0.0.1:0", "") {
+	if !(launch.App{ID: "weft", Version: version, ServerCommand: "weft", Listen: "0.0.0.0:7502"}).EnsureServer(sock, "127.0.0.1:0", "") {
 		t.Fatalf("ensureLocalServer failed on %s", sock)
 	}
 	t.Cleanup(func() {

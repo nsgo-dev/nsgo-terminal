@@ -15,8 +15,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nsgo-dev/weft-app/pkg/client"
-	"github.com/nsgo-dev/weft-app/pkg/protocol"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/client"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
 )
 
 func builtinBlockCreators() []protocol.BlockCreatorInfo {
@@ -874,6 +874,28 @@ func (b *DiffBlock) HandleEvent(_ context.Context, _ *Server, _, _ string, _ map
 
 func (b *DiffBlock) Close() error { return nil }
 
+// hostBlock keeps the place of a pane that the app built on this server renders itself, so that the layout holding it is kept and shared like any other.
+type hostBlock struct{ flavor, dir string }
+
+func (b hostBlock) Flavor() string      { return b.flavor }
+func (b hostBlock) CreatorName() string { return b.flavor }
+
+func (b hostBlock) FillView(view *protocol.BlockView) {
+	view.CreatorName = b.flavor
+	view.Flavor = b.flavor
+	view.Pwd = b.dir
+}
+
+func (b hostBlock) HandleMethod(_ context.Context, _ *Server, _, method string, _ map[string]any) (any, error) {
+	return nil, protocol.NewRPCError(protocol.ErrCodeUnsupported, fmt.Sprintf("unknown method %q", method), nil)
+}
+
+func (b hostBlock) HandleEvent(_ context.Context, _ *Server, _, _ string, _ map[string]any) (any, error) {
+	return map[string]any{"ok": true}, nil
+}
+
+func (b hostBlock) Close() error { return nil }
+
 var (
 	_ BlockRuntime = (*FSBlock)(nil)
 	_ BlockRuntime = (*TunnelBlock)(nil)
@@ -881,4 +903,5 @@ var (
 	_ BlockRuntime = (*BrowserBlock)(nil)
 	_ BlockRuntime = (*DocumentBlock)(nil)
 	_ BlockRuntime = (*DiffBlock)(nil)
+	_ BlockRuntime = hostBlock{}
 )

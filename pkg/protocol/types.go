@@ -142,6 +142,9 @@ type LayoutNodeView struct {
 	Second  *LayoutNodeView `json:"second,omitempty"`
 }
 
+// HostFlavorPrefix starts the flavor of a pane that an app built on Weft renders itself, such as "app:monitor". A server only keeps its place in the layout.
+const HostFlavorPrefix = "app:"
+
 // BlockView describes a terminal or custom block hosted inside a layer.
 type BlockView struct {
 	BlockID        string         `json:"block_id"`

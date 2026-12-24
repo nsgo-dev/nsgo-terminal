@@ -238,7 +238,7 @@ weft session undo-close
 ### `weft tab` / `weft window`
 用 `weft tab` 或 `weft window` 管理标签页。可以传入 ID、名称或从 1 开始的序号。重命名时优先使用指定的标签页，其次是调用窗格所属的标签页，最后才是当前活动标签页。也可以写成 `weft rename tab`。
 
-移动标签页和会话时，`--index` 从 1 开始，旧版位置参数从 0 开始。用 `--to` 跨会话移动时保留目标会话的当前标签，加 `--focus` 可选中移入的标签页。旧参数 `--to-session` 默认选中移入的标签页。
+移动标签页和会话时，`--index` 从 1 开始。用 `--to` 跨会话移动时保留目标会话的当前标签，加 `--focus` 可选中移入的标签页。
 
 ```bash
 weft tab new logs --env MODE=dev

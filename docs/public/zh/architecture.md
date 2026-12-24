@@ -17,6 +17,7 @@ Weft 采用清晰的 Go Monorepo 分层架构，在全部桌面端、移动端�
 | `pkg/server` | 持久化 Weft 守护进程：PTY 生命周期、`base/terminal.Mirror` 镜像中心、Block Creators（`weft.terminal.shell`、`weft.fs`、`weft.tunnel.dial`、`weft.tunnel.listen`、`weft.onboarding`）、事件总线、设备配对、端口转发、文件传输、关闭撤销与焦点历史 |
 | `pkg/client` | 多传输客户端（Unix、TCP、WebSocket、OpenSSH stdio 桥接）以及对接 `base/terminal.Options.Conn` 的 `MirrorConn` 适配器 |
 | `pkg/cli` 与 `cmd/weft` | 统一 CLI 工具与无头服务端二进制 |
+| `pkg/workspace` 与 `pkg/app` | 可嵌入的标签页、分屏与浮动窗格，以及围绕它们的现成应用 |
 | `apps/terminal` | 基于 NSGo 构建的跨平台原生 GUI 应用（macOS、Linux、Windows、iOS、Android、Web/WASM） |
 
 ## 服务端-客户端终端镜像

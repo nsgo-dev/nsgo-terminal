@@ -233,22 +233,27 @@ func DefaultConfigPath() string {
 	if env := strings.TrimSpace(os.Getenv("WEFT_CONFIG")); env != "" {
 		return env
 	}
+	return AppConfigPath("weft")
+}
+
+// AppConfigPath returns where an app named dir, such as one built with pkg/app, has its configuration file: beside Weft's own, with the name of the app in place of weft.
+func AppConfigPath(dir string) string {
 	if runtime.GOOS == "windows" {
 		if appData := strings.TrimSpace(os.Getenv("AppData")); appData != "" {
-			return filepath.Join(appData, "weft", "init.lua")
+			return filepath.Join(appData, dir, "init.lua")
 		}
-		if dir, err := os.UserConfigDir(); err == nil && dir != "" {
-			return filepath.Join(dir, "weft", "init.lua")
+		if base, err := os.UserConfigDir(); err == nil && base != "" {
+			return filepath.Join(base, dir, "init.lua")
 		}
-		return filepath.Join("weft", "init.lua")
+		return filepath.Join(dir, "init.lua")
 	}
 	if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" {
-		return filepath.Join(xdg, "weft", "init.lua")
+		return filepath.Join(xdg, dir, "init.lua")
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		return filepath.Join(home, ".config", "weft", "init.lua")
+		return filepath.Join(home, ".config", dir, "init.lua")
 	}
-	return filepath.Join(".config", "weft", "init.lua")
+	return filepath.Join(".config", dir, "init.lua")
 }
 
 // DefaultBindings returns the built-in Weft default keybindings normalized for

@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/nsgo-dev/weft-app/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/nsgo-dev/weft-app"></a>
+  <a href="https://github.com/nsgo-dev/nsgo-terminal/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/nsgo-dev/nsgo-terminal"></a>
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-blue"></a>
 </p>
 
@@ -30,9 +30,25 @@
 - Lua 5.1 configuration with modal keymaps, workspace recipes and Ghostty, Kitty or Alacritty import.
 - Remote servers over TCP, WebSocket or SSH, with file copy and port forwarding.
 
+## Build your own
+
+This repository is both a finished app and a set of Go packages. A complete terminal app under your own name takes one call:
+
+```go
+package main
+
+import "github.com/nsgo-dev/nsgo-terminal/pkg/app"
+
+func main() {
+	app.Run(app.Options{Name: "Acme Terminal", ID: "acme-terminal"})
+}
+```
+
+To place terminals beside other UI in an existing NSGo app, use `pkg/workspace`: tabs, nested splits and floating panes whose sessions can come from any `io.ReadWriteCloser`. The [embedding guide](docs/public/en/embed.md) covers both, and [examples](examples) has a runnable app for each.
+
 ## Install
 
-Download the app for your platform from [GitHub Releases](https://github.com/nsgo-dev/weft-app/releases/latest). Each release ships these assets with SHA-256 checksums:
+Download the app for your platform from [GitHub Releases](https://github.com/nsgo-dev/nsgo-terminal/releases/latest). Each release ships these assets with SHA-256 checksums:
 
 | Platform | Release assets |
 | --- | --- |
@@ -48,7 +64,7 @@ The mobile and web clients connect to a Weft server running elsewhere.
 To install only the CLI on macOS or Linux:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/nsgo-dev/weft-app/main/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/nsgo-dev/nsgo-terminal/main/scripts/install.sh | sh
 ```
 
 ## Getting started
@@ -89,7 +105,7 @@ make test-macos     # native macOS visual acceptance suite
 make website        # typecheck and build the website
 ```
 
-Run the app from source with `go tool nsgo dev` in `apps/terminal`. Build a platform package with `make build-macos`, `build-windows`, `build-linux`, `build-android`, `build-ios` or `build-web`.
+Run the app from source with `go tool nsgo dev` in `apps/terminal`, or an example in its directory. Build a platform package with `make build-macos`, `build-windows`, `build-linux`, `build-android`, `build-ios` or `build-web`.
 
 Read [ARCHITECTURE.md](ARCHITECTURE.md) before changing code, and [AGENTS.md](AGENTS.md) for project rules.
 
