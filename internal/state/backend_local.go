@@ -4,8 +4,8 @@ import (
 	"context"
 	"runtime"
 
-	"github.com/nsgo-dev/nsgo/base/terminal"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/shellint"
+	"github.com/nsgo-dev/nsgo/base/terminal"
 )
 
 // LocalBackend runs terminals locally via base/terminal.New on desktop,
@@ -32,13 +32,13 @@ func (b *LocalBackend) useDemo() bool {
 	return runtime.GOOS == "ios" || runtime.GOOS == "android" || runtime.GOOS == "js"
 }
 
-func (b *LocalBackend) OpenBlockTerminal(_ context.Context, blockID string, settings Settings, cb BlockCallbacks) (*terminal.Terminal, error) {
-	b.seq++
+// terminalOptions are the options of a terminal whose output this process reads.
+func terminalOptions(blockID string, settings Settings, cb BlockCallbacks) terminal.Options {
 	sb := settings.ScrollbackMB
 	if sb <= 0 {
 		sb = 10
 	}
-	opts := terminal.Options{
+	return terminal.Options{
 		Scrollback:  sb << 20,
 		Cursor:      settings.TerminalCursorStyle(),
 		CursorBlink: settings.CursorBlink,
@@ -77,7 +77,17 @@ func (b *LocalBackend) OpenBlockTerminal(_ context.Context, blockID string, sett
 				cb.OnSearch(blockID, s)
 			}
 		},
+		OnNotification: func(title, body string) {
+			if cb.OnNotification != nil {
+				cb.OnNotification(blockID, title, body)
+			}
+		},
 	}
+}
+
+func (b *LocalBackend) OpenBlockTerminal(_ context.Context, blockID string, settings Settings, cb BlockCallbacks) (*terminal.Terminal, error) {
+	b.seq++
+	opts := terminalOptions(blockID, settings, cb)
 	wrapDemo := func() {
 		// terminal.Options.OnOutput already receives every chunk read from Conn.
 		opts.Conn = NewDemoConn("shell")

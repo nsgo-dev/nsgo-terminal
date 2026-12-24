@@ -11,6 +11,7 @@ import (
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
 	uiterminal "github.com/nsgo-dev/nsgo/ui/terminal"
+	"github.com/nsgo-dev/nsgo-terminal/internal/menu"
 	"github.com/nsgo-dev/nsgo-terminal/internal/motion"
 	"github.com/nsgo-dev/nsgo-terminal/internal/state"
 	"github.com/nsgo-dev/nsgo-terminal/internal/theme"
@@ -98,7 +99,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 			}
 		},
 		OnContextMenu: func(ev core.ContextMenuEvent) {
-			if !desktop.IsAvailable(cx) {
+			if !desktop.IsAvailable(cx) || !store.Allowed(state.ActionContextMenu) {
 				return
 			}
 			store.FocusBlock(v.BlockID)
@@ -111,33 +112,35 @@ func (v View) Render(cx *core.Scope) core.Node {
 			if w := store.ActiveWindow(); w != nil {
 				broadcastChecked = w.Broadcast
 			}
-			desktop.PopupMenu(cx, []desktop.MenuItem{
-				{Label: tr.MenuCopy, Shortcut: "mod+c", OnSelect: func() { store.Dispatch("pane.copy", nil) }},
-				{Label: tr.MenuPaste, Shortcut: "mod+v", Disabled: blk.ReadOnly, OnSelect: func() { store.Dispatch("pane.paste", nil) }},
-				{Label: tr.MenuSelectAll, OnSelect: func() { store.Dispatch("pane.select_all", nil) }},
+			items := []desktop.MenuItem{
+				menu.Item(store, tr.MenuCopy, "mod+c", "pane.copy", nil),
+				menu.Disabled(menu.Item(store, tr.MenuPaste, "mod+v", "pane.paste", nil), blk.ReadOnly),
+				menu.Item(store, tr.MenuSelectAll, "", "pane.select_all", nil),
 				{Separator: true},
-				{Label: tr.MenuFind, Shortcut: "mod+f", OnSelect: func() { store.Dispatch("client.find.open", nil) }},
-				{Label: tr.QuickSelect, Shortcut: "shift+mod+o", OnSelect: func() { store.Dispatch("client.quick_select.toggle", nil) }},
-				{Label: tr.Snippets, Shortcut: "shift+mod+s", OnSelect: func() { store.Dispatch("client.snippets.toggle", nil) }},
+				menu.Item(store, tr.MenuFind, "mod+f", "client.find.open", nil),
+				menu.Item(store, tr.QuickSelect, "shift+mod+o", "client.quick_select.toggle", nil),
+				menu.Item(store, tr.Snippets, "shift+mod+s", "client.snippets.toggle", nil),
 				{Separator: true},
-				{Label: tr.SplitRight, Shortcut: "mod+d", OnSelect: func() { store.Dispatch("pane.split", map[string]any{"direction": "right"}) }},
-				{Label: tr.SplitDown, Shortcut: "shift+mod+d", OnSelect: func() { store.Dispatch("pane.split", map[string]any{"direction": "down"}) }},
-				{Label: tr.SwapNextPane, OnSelect: func() { store.Dispatch("pane.swap_next", nil) }},
-				{Label: tr.BalanceSplits, OnSelect: func() { store.Dispatch("pane.balance", nil) }},
-				{Label: tr.ZoomPane, Shortcut: "shift+mod+z", OnSelect: func() { store.Dispatch("pane.zoom", map[string]any{"block_id": v.BlockID}) }},
-				{Label: tr.FloatPane, OnSelect: func() { store.Dispatch("pane.float", map[string]any{"block_id": v.BlockID}) }},
+				menu.Item(store, tr.SplitRight, "mod+d", "pane.split", map[string]any{"direction": "right"}),
+				menu.Item(store, tr.SplitDown, "shift+mod+d", "pane.split", map[string]any{"direction": "down"}),
+				menu.Item(store, tr.SwapNextPane, "", "pane.swap_next", nil),
+				menu.Item(store, tr.BalanceSplits, "", "pane.balance", nil),
+				menu.Item(store, tr.ZoomPane, "shift+mod+z", "pane.zoom", map[string]any{"block_id": v.BlockID}),
+				menu.Item(store, tr.FloatPane, "", "pane.float", map[string]any{"block_id": v.BlockID}),
 				{Separator: true},
-				{Label: lockLabel, Checked: blk.ReadOnly, OnSelect: func() { store.Dispatch("pane.readonly.toggle", map[string]any{"block_id": v.BlockID}) }},
-				{Label: tr.BroadcastInput, Checked: broadcastChecked, OnSelect: func() { store.Dispatch("pane.broadcast.toggle", nil) }},
-				{Label: tr.Inspector, Shortcut: "alt+mod+i", Checked: store.InspectorOpen.Get(), OnSelect: func() { store.Dispatch("client.inspector.toggle", nil) }},
+				menu.Checked(menu.Item(store, lockLabel, "", "pane.readonly.toggle", map[string]any{"block_id": v.BlockID}), blk.ReadOnly),
+				menu.Checked(menu.Item(store, tr.BroadcastInput, "", "pane.broadcast.toggle", nil), broadcastChecked),
+				menu.Checked(menu.Item(store, tr.Inspector, "alt+mod+i", "client.inspector.toggle", nil), store.InspectorOpen.Get()),
 				{Separator: true},
-				{Label: tr.CopyScrollback, OnSelect: func() { store.Dispatch("pane.scrollback.copy", nil) }},
-				{Label: tr.ExportTranscript, OnSelect: func() { store.Dispatch("pane.scrollback.export", nil) }},
-				{Label: tr.MenuClear, OnSelect: func() { store.Dispatch("weft.terminal.clear", nil) }},
-				{Label: tr.MenuReset, OnSelect: func() { store.Dispatch("weft.terminal.reset", nil) }},
+				menu.Item(store, tr.CopyScrollback, "", "pane.scrollback.copy", nil),
+				menu.Item(store, tr.ExportTranscript, "", "pane.scrollback.export", nil),
+				menu.Item(store, tr.MenuClear, "", "weft.terminal.clear", nil),
+				menu.Item(store, tr.MenuReset, "", "weft.terminal.reset", nil),
 				{Separator: true},
-				{Label: tr.Close, Shortcut: "mod+w", OnSelect: func() { store.Dispatch("pane.close", map[string]any{"block_id": v.BlockID}) }},
-			}, ev.PagePosition, nil)
+				menu.Item(store, tr.Close, "mod+w", "pane.close", map[string]any{"block_id": v.BlockID}),
+			}
+			items = append(items, menu.Commands(store, v.BlockID)...)
+			desktop.PopupMenu(cx, menu.Tidy(items), ev.PagePosition, nil)
 		},
 		StyleFunc: func() core.Style {
 			p := store.Palette()
@@ -216,8 +219,8 @@ func (v View) Render(cx *core.Scope) core.Node {
 						st := store.Settings.Get()
 						store.KeymapRev.Get()
 						focused := focusedMemo.Get()
-						lightTh := theme.ResolveTerminalTheme(st.LightTheme, false)
-						darkTh := theme.ResolveTerminalTheme(st.DarkTheme, true)
+						lightTh := st.TerminalTheme(false)
+						darkTh := st.TerminalTheme(true)
 						switch st.ColorScheme {
 						case "dark":
 							lightTh = darkTh
@@ -250,7 +253,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 							Ref:                 blk.Ref,
 							TestID:              termTestID,
 							Label:               blk.Title,
-							AutoFocus:           focused && !store.HasModalOpen() && !blk.FindOpen && !blk.CopyMode.Active && !blk.ReadOnly,
+							AutoFocus:           focused && store.TakesFocus() && !store.HasModalOpen() && !blk.FindOpen && !blk.CopyMode.Active && !blk.ReadOnly,
 							Theme:               lightTh,
 							DarkTheme:           darkTh,
 							Font:                core.Font{Family: st.FontFamily, Size: core.Points(st.FontSize)},
@@ -331,6 +334,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 							return v.renderCopyMode(cx, blk)
 						},
 					},
+					v.renderLinkBar(blk),
 					// Quiet exited-process recovery bar when shell exits without auto-closing
 					core.Show{
 						When: func() bool {
@@ -372,7 +376,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 												return store.Palette().TextMuted
 											}),
 											ui.Textf(func() string {
-												return fmt.Sprintf("%s (%d)", store.Strings().Exited, blk.ExitCode)
+												return exitedText(store, blk)
 											}, 11, ui.Medium, func() core.Color { return store.Palette().Text }),
 										},
 									},
@@ -512,7 +516,7 @@ func (v View) renderHeader(cx *core.Scope, blk *state.BlockState, isFocused func
 					core.Text{
 						ContentFunc: func() string {
 							store.StatusRev.Get()
-							if d := shortDir(blk.Pwd); d != "" {
+							if d := shortDir(blk.Pwd); blk.Pwd != "" && d != "" {
 								return d
 							}
 							if blk.Title != "" {
@@ -681,16 +685,16 @@ func (v View) renderHeader(cx *core.Scope, blk *state.BlockState, isFocused func
 					}
 				},
 				Children: []core.Node{
-					microBtn(store, lucide.Columns2, store.Strings().SplitRight, "pane-split-right-"+v.BlockID, func() {
+					menu.Only(store, "pane.split", microBtn(store, lucide.Columns2, store.Strings().SplitRight, "pane-split-right-"+v.BlockID, func() {
 						store.FocusBlock(v.BlockID)
 						store.Dispatch("pane.split", map[string]any{"direction": "right"})
-					}),
-					microBtn(store, lucide.PictureInPicture2, store.Strings().FloatPane, "pane-float-"+v.BlockID, func() {
+					})),
+					menu.Only(store, "pane.float", microBtn(store, lucide.PictureInPicture2, store.Strings().FloatPane, "pane-float-"+v.BlockID, func() {
 						store.Dispatch("pane.float", map[string]any{"block_id": v.BlockID})
-					}),
-					microBtn(store, lucide.Maximize2, store.Strings().ZoomPane, "pane-zoom-"+v.BlockID, func() {
+					})),
+					menu.Only(store, "pane.zoom", microBtn(store, lucide.Maximize2, store.Strings().ZoomPane, "pane-zoom-"+v.BlockID, func() {
 						store.Dispatch("pane.zoom", map[string]any{"block_id": v.BlockID})
-					}),
+					})),
 					microBtn(store, lucide.X, store.Strings().Close, "pane-close-"+v.BlockID, func() {
 						store.Dispatch("pane.close", map[string]any{"block_id": v.BlockID})
 					}),
@@ -704,16 +708,16 @@ func (v View) renderFindBar(cx *core.Scope, blk *state.BlockState) core.Node {
 	store := v.Store
 	query := core.NewSignal(cx, blk.FindQuery)
 
-	cx.OnKeyWith("escape", core.KeyOptions{When: core.KeyAlways}, func() {
+	cx.OnKeyWith("escape", store.Keys(), func() {
 		store.Dispatch("client.find.close", nil)
 	})
-	cx.OnKeyWith("shift+enter", core.KeyOptions{When: core.KeyAlways}, func() {
+	cx.OnKeyWith("shift+enter", store.Keys(), func() {
 		store.Dispatch("client.find.previous", nil)
 	})
-	cx.OnKeyWith("mod+g", core.KeyOptions{When: core.KeyAlways}, func() {
+	cx.OnKeyWith("mod+g", store.Keys(), func() {
 		store.Dispatch("client.find.next", nil)
 	})
-	cx.OnKeyWith("shift+mod+g", core.KeyOptions{When: core.KeyAlways}, func() {
+	cx.OnKeyWith("shift+mod+g", store.Keys(), func() {
 		store.Dispatch("client.find.previous", nil)
 	})
 
@@ -803,7 +807,7 @@ func (v View) renderCopyMode(cx *core.Scope, blk *state.BlockState) core.Node {
 	store := v.Store
 
 	bindCopyKey := func(k string) {
-		cx.OnKeyWith(k, core.KeyOptions{When: core.KeyAlways}, func() {
+		cx.OnKeyWith(k, store.Keys(), func() {
 			if !blk.CopyMode.Active {
 				return
 			}

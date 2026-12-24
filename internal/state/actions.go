@@ -7,11 +7,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/nsgo/base/terminal"
-	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/config"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/layout"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
+	"github.com/nsgo-dev/nsgo/base/terminal"
+	"github.com/nsgo-dev/nsgo/desktop"
 )
 
 // Dispatch executes any Weft action centrally, supporting both canonical Weft action names
@@ -19,6 +19,16 @@ import (
 func (s *Store) Dispatch(action string, args map[string]any) {
 	if args == nil {
 		args = map[string]any{}
+	}
+	if cmd := s.command(action); cmd != nil {
+		id := strArg(args, "block_id", "")
+		if id == "" {
+			if blk := s.ActiveBlock(); blk != nil {
+				id = blk.BlockID
+			}
+		}
+		cmd.Run(s, s.Blocks[id])
+		return
 	}
 
 	// Check Lua custom actions first if defined in user's init.lua.
@@ -60,6 +70,9 @@ func (s *Store) Dispatch(action string, args map[string]any) {
 	}
 
 	action, args = protocol.DirectionalAction(action, args)
+	if !s.Allowed(action) {
+		return
+	}
 	switch action {
 	// --- Sessions ---
 	case "session.new":
@@ -670,6 +683,16 @@ func (s *Store) newTabInSession(sess *SessionState, label string) {
 	if sess == nil {
 		return
 	}
+	if s.opts.Embed != nil {
+		win := s.newEmbeddedWindow()
+		win.Label = strings.TrimSpace(label)
+		sess.Windows = append(sess.Windows, win)
+		sess.ActiveWindowID = win.WindowID
+		s.recordFocus(win.Layout.FocusedBlockID)
+		s.focusBlockRef(win.Layout.FocusedBlockID)
+		s.bump()
+		return
+	}
 	s.tabSeq++
 	if strings.TrimSpace(label) == "" {
 		label = fmt.Sprintf("Tab %d", s.tabSeq)
@@ -735,6 +758,12 @@ func (s *Store) closeTabInSession(sess *SessionState, windowID string) {
 	s.disposeWindowBlocks(w)
 	sess.Windows = append(sess.Windows[:idx], sess.Windows[idx+1:]...)
 	if len(sess.Windows) == 0 {
+		if e := s.opts.Embed; e != nil && e.OnEmpty != nil {
+			sess.ActiveWindowID = ""
+			s.bump()
+			e.OnEmpty()
+			return
+		}
 		if s.ActiveSessionID.Get() == sess.SessionID {
 			s.newTab("")
 		} else {
@@ -1396,6 +1425,9 @@ func (s *Store) disposeBlock(blockID string) {
 	delete(s.Blocks, blockID)
 	if blk.Terminal != nil {
 		_ = blk.Terminal.Close()
+	}
+	if e := s.opts.Embed; e != nil && e.OnClose != nil {
+		e.OnClose(blk)
 	}
 }
 

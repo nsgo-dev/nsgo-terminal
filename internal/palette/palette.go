@@ -2,16 +2,18 @@ package palette
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
 
-	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/icons/lucide"
-	"github.com/nsgo-dev/nsgo/ui"
 	"github.com/nsgo-dev/nsgo-terminal/internal/motion"
 	"github.com/nsgo-dev/nsgo-terminal/internal/state"
 	"github.com/nsgo-dev/nsgo-terminal/internal/theme"
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/icons/lucide"
+	"github.com/nsgo-dev/nsgo/ui"
 )
 
 const (
@@ -217,10 +219,35 @@ func (v View) Render(cx *core.Scope) core.Node {
 			{tr.ToggleQuickTerminal, "client.quick_terminal.toggle", "alt+grave", nil},
 			{tr.AgentsAndHooks, "client.settings.agents", "", nil},
 		}
-		for i, a := range actions {
-			if q == "" && i >= maxPaletteEmptyActions {
+		for _, cmd := range store.Commands() {
+			add(entry{
+				ID:       "act-" + cmd.Action,
+				Group:    tr.GroupActions,
+				Title:    cmd.Title(),
+				Shortcut: formatShortcut(cmd.Shortcut),
+				IconKind: iconAction,
+				Run:      func() { store.Dispatch(cmd.Action, nil) },
+			})
+		}
+		panes := store.HostPanes()
+		for _, flavor := range slices.Sorted(maps.Keys(panes)) {
+			add(entry{
+				ID:       "open-" + flavor,
+				Group:    tr.GroupActions,
+				Title:    panes[flavor].Title(),
+				IconKind: iconPane,
+				Run:      func() { store.OpenHostPane(flavor, "") },
+			})
+		}
+		shown := 0
+		for _, a := range actions {
+			if !store.Allowed(a.action) {
+				continue
+			}
+			if q == "" && shown >= maxPaletteEmptyActions {
 				break
 			}
+			shown++
 			a := a
 			add(entry{
 				ID:       "act-" + a.action + "-" + a.title,
@@ -242,6 +269,9 @@ func (v View) Render(cx *core.Scope) core.Node {
 			{tr.LayoutThreeCols, "3-columns"},
 		}
 		for _, pr := range presets {
+			if !store.Allowed("layout.preset") {
+				break
+			}
 			pr := pr
 			add(entry{
 				ID:       "layout-" + pr.id,
@@ -254,6 +284,9 @@ func (v View) Render(cx *core.Scope) core.Node {
 
 		// Workspace Recipes (built-in & user-saved layout templates)
 		for _, r := range store.ListRecipes() {
+			if !store.Allowed("client.recipe.open") {
+				break
+			}
 			r := r
 			add(entry{
 				ID:       "recipe-" + r.Name,
@@ -268,7 +301,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 		// Saved Command Snippets
 		snips := store.Snippets.Get()
 		for i, sn := range snips {
-			if q == "" && i >= maxPaletteEmptySnippets {
+			if !store.Allowed("client.snippets.toggle") || (q == "" && i >= maxPaletteEmptySnippets) {
 				break
 			}
 			sn := sn
@@ -783,7 +816,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 							ui.Textf(func() string {
 								res := filtered.Get()
 								if strings.TrimSpace(query.Get()) == "" {
-									return "Weft"
+									return store.AppName()
 								}
 								if res.Total > len(res.Items) {
 									return fmt.Sprintf("%d / %d", len(res.Items), res.Total)

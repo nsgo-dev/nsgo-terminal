@@ -5,14 +5,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/desktop"
-	"github.com/nsgo-dev/nsgo/icons/lucide"
-	"github.com/nsgo-dev/nsgo/ui"
+	"github.com/nsgo-dev/nsgo-terminal/internal/menu"
 	"github.com/nsgo-dev/nsgo-terminal/internal/motion"
 	"github.com/nsgo-dev/nsgo-terminal/internal/state"
 	"github.com/nsgo-dev/nsgo-terminal/internal/theme"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
+	"github.com/nsgo-dev/nsgo/icons/lucide"
+	"github.com/nsgo-dev/nsgo/ui"
 )
 
 // View renders the Rex-inspired vertical-tab sidebar:
@@ -981,11 +982,11 @@ func (v View) renderFooter(cx *core.Scope) core.Node {
 			core.View{
 				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 2},
 				Children: []core.Node{
-					quietIconBtn(store, lucide.Settings, tr.Settings, "sidebar-settings", func() bool {
+					menu.Only(store, "client.settings", quietIconBtn(store, lucide.Settings, tr.Settings, "sidebar-settings", func() bool {
 						return store.SettingsOpen.Get()
 					}, func() {
 						store.Dispatch("client.settings", nil)
-					}),
+					})),
 					quietIconBtn(store, lucide.FolderPlus, tr.NewSession, "sidebar-new-session", nil, func() {
 						store.Dispatch("session.new", nil)
 					}),
@@ -996,7 +997,7 @@ func (v View) renderFooter(cx *core.Scope) core.Node {
 				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 2},
 				Children: []core.Node{
 					// Activity toggle with subtle count dot when active items exist
-					core.View{
+					menu.Only(store, "client.sidebar.activity.toggle", core.View{
 						TestID: "sidebar-tab-activity",
 						Label:  tr.Activity,
 						OnPress: func(core.PressEvent) {
@@ -1052,17 +1053,17 @@ func (v View) renderFooter(cx *core.Scope) core.Node {
 								}
 							}),
 						},
-					},
+					}),
 					quietIconBtn(store, lucide.Search, tr.CommandPalette, "toolbar-palette", func() bool {
 						return store.PaletteOpen.Get()
 					}, func() {
 						store.Dispatch("client.palette.toggle", nil)
 					}),
-					quietIconBtn(store, lucide.Globe, tr.PairDevice, "tabbar-pair", func() bool {
+					menu.Only(store, "client.pair_device", quietIconBtn(store, lucide.Globe, tr.PairDevice, "tabbar-pair", func() bool {
 						return store.PairModalOpen.Get()
 					}, func() {
 						store.Dispatch("client.pair_device", nil)
-					}),
+					})),
 				},
 			},
 		},

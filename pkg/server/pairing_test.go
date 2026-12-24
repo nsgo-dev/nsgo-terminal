@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/nsgo/base/terminal"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/client"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
+	"github.com/nsgo-dev/nsgo/base/terminal"
 )
 
 func waitForEvent(t *testing.T, ch <-chan protocol.Event, wantType string, timeout time.Duration) protocol.Event {

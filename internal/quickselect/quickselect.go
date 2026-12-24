@@ -4,12 +4,12 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/icons/lucide"
-	"github.com/nsgo-dev/nsgo/ui"
 	"github.com/nsgo-dev/nsgo-terminal/internal/motion"
 	"github.com/nsgo-dev/nsgo-terminal/internal/state"
 	"github.com/nsgo-dev/nsgo-terminal/internal/theme"
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/icons/lucide"
+	"github.com/nsgo-dev/nsgo/ui"
 )
 
 // View renders the WezTerm/Kitty-inspired Quick-Select URL / Path / Git SHA / IP overlay.
@@ -22,12 +22,12 @@ func (v View) Render(cx *core.Scope) core.Node {
 	store := v.Store
 	items := state.ExtractQuickSelectItems(store.ActiveScrollbackText(), 24)
 
-	cx.OnKeyWith("escape", core.KeyOptions{When: core.KeyAlways}, func() {
+	cx.OnKeyWith("escape", store.Keys(), func() {
 		store.QuickSelectOpen.Set(false)
 	})
 	for _, it := range items {
 		it := it
-		cx.OnKeyWith(it.Hint, core.KeyOptions{When: core.KeyAlways}, func() {
+		cx.OnKeyWith(it.Hint, store.Keys(), func() {
 			cx.SetClipboard(it.Text)
 			store.QuickSelectOpen.Set(false)
 			store.Notify(store.Strings().CopiedText)

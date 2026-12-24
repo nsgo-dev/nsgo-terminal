@@ -3,11 +3,11 @@ package keyengine
 import (
 	"strings"
 
-	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 	"github.com/nsgo-dev/nsgo-terminal/internal/motion"
 	"github.com/nsgo-dev/nsgo-terminal/internal/state"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/config"
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/ui"
 )
 
 // Binder hooks NSGo keyboard shortcuts dynamically from config.Matcher.PassKeys()
@@ -22,6 +22,9 @@ func (b Binder) Render(cx *core.Scope) core.Node {
 		store.KeymapRev.Get()
 		// Yield plain keys while modal overlays are open.
 		if store.HasModalOpen() {
+			if store.Embedded() {
+				return nil
+			}
 			cx.OnKeyWith("shift+mod+p", core.KeyOptions{When: core.KeyAlways}, func() {
 				store.Dispatch("client.palette.toggle", nil)
 			})
@@ -39,7 +42,7 @@ func (b Binder) Render(cx *core.Scope) core.Node {
 		for _, stroke := range keys {
 			stroke := stroke
 			// Bind with KeyAlways because the focused terminal uses an invisible text-input sink.
-			cx.OnKeyWith(stroke, core.KeyOptions{When: core.KeyAlways}, func() {
+			cx.OnKeyWith(stroke, store.Keys(), func() {
 				res := matcher.Feed(stroke)
 				store.SyncMatcherHUD()
 				if res.Status == config.MatchAction && res.Action != "" && !config.IsModeAction(res.Action) {

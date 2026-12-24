@@ -420,6 +420,9 @@ func (s *Server) spawnBlock(spec blockSpawnSpec) (*blockEntry, error) {
 			creator = CreatorFile
 		default:
 			creator = CreatorTerminal
+			if strings.HasPrefix(spec.Flavor, protocol.HostFlavorPrefix) {
+				creator = spec.Flavor
+			}
 		}
 	}
 
@@ -463,7 +466,10 @@ func (s *Server) spawnBlock(spec blockSpawnSpec) (*blockEntry, error) {
 		creator = CreatorFile
 		rt = NewFileBlock(stringArg(spec.Args, "path", "file_path"))
 	default:
-		return nil, protocol.NewRPCError(protocol.ErrCodeInvalidArgument, fmt.Sprintf("unknown block creator %q", creator), nil)
+		if !strings.HasPrefix(creator, protocol.HostFlavorPrefix) {
+			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidArgument, fmt.Sprintf("unknown block creator %q", creator), nil)
+		}
+		rt = hostBlock{flavor: creator, dir: spec.Dir}
 	}
 	if err != nil {
 		return nil, protocol.NewRPCError(protocol.ErrCodeInternal, err.Error(), nil)

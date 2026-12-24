@@ -1,0 +1,179 @@
+// Package app is a finished terminal app to put a name on: Weft's sidebar, tabs, splits, command palette and settings, as a few lines of main.
+//
+//	func main() {
+//		app.Run(app.Options{Name: "Acme Terminal", ID: "acme-terminal"})
+//	}
+//
+// To place terminals inside an app with a layout of its own, use pkg/workspace.
+package app
+
+import (
+	"os"
+
+	"github.com/nsgo-dev/nsgo"
+	internalapp "github.com/nsgo-dev/nsgo-terminal/internal/app"
+	"github.com/nsgo-dev/nsgo-terminal/internal/bridge"
+	"github.com/nsgo-dev/nsgo-terminal/internal/launch"
+	"github.com/nsgo-dev/nsgo-terminal/internal/state"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/workspace"
+	"github.com/nsgo-dev/nsgo/core"
+)
+
+// Mode says where the terminals of an app run.
+type Mode int
+
+const (
+	// Persistent runs them in a server in the background. They go on when the app is closed, every window shows the same ones, and other devices can join. On phones and the web, which run no server, the app connects to one.
+	Persistent Mode = iota
+	// Standalone runs them in the app and ends them with it.
+	Standalone
+)
+
+// Options describe a terminal app. Name and ID are required.
+type Options struct {
+	// Name is the product name shown to the user.
+	Name string
+	// ID names the app's directories, socket and environment variables: "acme-terminal" keeps its configuration in ~/.config/acme-terminal and reads ACME_TERMINAL_SOCKET. Use lowercase letters, digits and hyphens, and never change it once users have the app. It is not the bundle ID, which nsgo.yaml sets.
+	ID string
+	// Version is reported by the server.
+	Version string
+	Mode    Mode
+
+	// Settings are what a new user starts with. The zero value looks like Weft. The user can change them unless FeatureSettings is off.
+	Settings workspace.Settings
+	// Disable turns features off, with their buttons, menu items, settings and shortcuts.
+	Disable Feature
+	// Commands are the app's own actions, shown in the command palette and the menus.
+	Commands []Command
+	// Panes are kinds of pane the app renders itself. The command palette opens them, and so does Window.OpenPane.
+	Panes []workspace.PaneKind
+	// Open provides the terminals instead of local shells. No server is started then.
+	Open workspace.OpenFunc
+
+	// ServerCommand is an installed command line tool that runs the persistent server with "server start", as weft does for Weft. When it is empty the app starts its own executable with the argument "server", which Run handles.
+	ServerCommand string
+	// Listen is the address where the persistent server accepts paired devices: "0.0.0.0:0" when empty, which is any free port. Nothing listens when FeaturePairing is off.
+	Listen string
+}
+
+// Command is an action of the app.
+type Command struct {
+	// ID is unique among the commands.
+	ID    string
+	Title func() string
+	// Shortcut may be empty. The user's configuration wins over it.
+	Shortcut string
+	// Run gets the window and the pane the command is for.
+	Run func(*Window, workspace.Pane)
+}
+
+// Window is a window of the app, as a Command sees it.
+type Window struct{ store *state.Store }
+
+// NewTab opens a tab with a new terminal. It is named by its position when title is empty.
+func (w *Window) NewTab(title string) {
+	w.store.Dispatch("client.tab.new", map[string]any{"label": title})
+}
+
+// Split opens a terminal beside the active pane.
+func (w *Window) Split(dir workspace.Direction) {
+	w.store.Dispatch("pane.split", map[string]any{"direction": string(dir)})
+}
+
+// OpenPane splits the active pane with one of Options.Panes.
+func (w *Window) OpenPane(kind, title string) {
+	w.store.OpenHostPane(state.HostFlavorPrefix+kind, title)
+}
+
+// Focused returns the active pane.
+func (w *Window) Focused() (workspace.Pane, bool) {
+	blk := w.store.ActiveBlock()
+	return bridge.PaneOf(blk).(workspace.Pane), blk != nil
+}
+
+// Send types text into a pane, as if it came from the keyboard.
+func (w *Window) Send(paneID, text string) {
+	if blk := w.store.Blocks[paneID]; blk != nil && blk.Terminal != nil && !blk.ReadOnly {
+		blk.Terminal.Send([]byte(text))
+	}
+}
+
+// Notify shows a short message in the window.
+func (w *Window) Notify(text string) { w.store.Notify(text) }
+
+// Run runs the app until it ends, like nsgo.Run. It reads the command line: see the flags -server, -socket, -token, -ws, -standalone and -demo. extra adds to or replaces the options of its first window.
+func Run(opts Options, extra ...nsgo.Option) {
+	args := os.Args[1:]
+	if code, ran := opts.launcher().RunServer(args); ran {
+		os.Exit(code)
+	}
+	nsgo.Run(opts.root(args), append([]nsgo.Option{
+		nsgo.WindowSize(1280, 800),
+		nsgo.Appearance(core.AppearanceDark),
+		nsgo.WindowMaterial(core.WindowMaterialSidebar),
+	}, extra...)...)
+}
+
+// Root returns the root view of the app, for a test or for a call to nsgo.Run of one's own. It does not read the command line, so in Persistent mode an app without a ServerCommand must be started with Run.
+func Root(opts Options) func(cx *core.Scope) core.Node { return opts.root(nil) }
+
+func (o Options) root(args []string) func(cx *core.Scope) core.Node {
+	return internalapp.NewRoot(o.storeOptions(args), nil)
+}
+
+func (o Options) launcher() launch.App {
+	if o.Name == "" || o.ID == "" {
+		panic("app: Options.Name and Options.ID are required")
+	}
+	a := launch.App{
+		ID:            o.ID,
+		Version:       o.Version,
+		ServerCommand: o.ServerCommand,
+		Listen:        o.Listen,
+		Standalone:    o.Mode == Standalone || o.Open != nil,
+	}
+	if a.Listen == "" {
+		a.Listen = "0.0.0.0:0"
+	}
+	if o.Disable&FeaturePairing != 0 {
+		a.Listen = ""
+	}
+	return a
+}
+
+func (o Options) storeOptions(args []string) state.Options {
+	so := o.launcher().Options(args)
+	so.AppName = o.Name
+	so.Allow = allow(o.Disable)
+	so.NoAgents = o.Disable&FeatureAgents != 0
+	so.NoLua = o.Disable&FeatureConfigFile != 0
+	if o.Settings != (workspace.Settings{}) {
+		bridge.Settings(o.Settings, &so)
+	}
+	if o.Open != nil {
+		bridge.Open(o.Open, &so)
+		so.DemoMode = false
+	}
+	for _, cmd := range o.Commands {
+		so.Commands = append(so.Commands, state.HostCommand{
+			Action:   "command:" + cmd.ID,
+			Title:    cmd.Title,
+			Shortcut: cmd.Shortcut,
+			Run: func(s *state.Store, blk *state.BlockState) {
+				cmd.Run(&Window{s}, bridge.PaneOf(blk).(workspace.Pane))
+			},
+		})
+	}
+	if len(o.Panes) > 0 {
+		so.Panes = map[string]state.HostPane{}
+	}
+	for _, kind := range o.Panes {
+		so.Panes[state.HostFlavorPrefix+kind.ID] = state.HostPane{
+			Title: kind.Title,
+			Render: func(cx *core.Scope, blk *state.BlockState) core.Node {
+				return kind.Render(cx, bridge.PaneOf(blk).(workspace.Pane))
+			},
+		}
+	}
+	return so
+}

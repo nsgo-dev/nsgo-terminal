@@ -24,6 +24,8 @@ type BlockCallbacks struct {
 	OnBell        func(blockID string)
 	OnCommandMark func(blockID string, mark terminal.CommandMark)
 	OnSearch      func(blockID string, status terminal.SearchStatus)
+	// OnNotification reports OSC 9 and OSC 777 requests.
+	OnNotification func(blockID, title, body string)
 }
 
 // tapConn wraps an io.ReadWriteCloser (preserving Resize / ResizePixels) and forwards

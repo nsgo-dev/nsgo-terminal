@@ -4,14 +4,15 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/icons/lucide"
-	"github.com/nsgo-dev/nsgo/ui"
+	"github.com/nsgo-dev/nsgo-terminal/internal/menu"
 	"github.com/nsgo-dev/nsgo-terminal/internal/motion"
 	"github.com/nsgo-dev/nsgo-terminal/internal/pane"
 	"github.com/nsgo-dev/nsgo-terminal/internal/state"
 	"github.com/nsgo-dev/nsgo-terminal/internal/theme"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/icons/lucide"
+	"github.com/nsgo-dev/nsgo/ui"
 )
 
 // View renders the native mobile (iOS / Android) Weft shell with large-title mobile
@@ -133,7 +134,7 @@ func (v View) renderTerminalTab(cx *core.Scope) core.Node {
 
 				// Quick mobile power actions: Find, Snippets, Quick-Select, and Tools strip
 				headerRight = append(headerRight,
-					core.View{
+					menu.Only(store, "client.find.toggle", core.View{
 						TestID: "mobile-terminal-find",
 						Label:  tr.Find,
 						OnPress: func(core.PressEvent) {
@@ -154,8 +155,8 @@ func (v View) renderTerminalTab(cx *core.Scope) core.Node {
 						Children: []core.Node{
 							ui.Icon(lucide.Search, 15.5, ui.Fixed(p.TextMuted)),
 						},
-					},
-					core.View{
+					}),
+					menu.Only(store, "client.snippets.toggle", core.View{
 						TestID: "mobile-terminal-snippets",
 						Label:  tr.Snippets,
 						OnPress: func(core.PressEvent) {
@@ -177,8 +178,8 @@ func (v View) renderTerminalTab(cx *core.Scope) core.Node {
 						Children: []core.Node{
 							ui.Icon(lucide.Bookmark, 15.5, ui.Fixed(p.TextMuted)),
 						},
-					},
-					core.View{
+					}),
+					menu.Only(store, "client.quick_select.toggle", core.View{
 						TestID: "mobile-terminal-quickselect",
 						Label:  tr.QuickSelect,
 						OnPress: func(core.PressEvent) {
@@ -200,7 +201,7 @@ func (v View) renderTerminalTab(cx *core.Scope) core.Node {
 						Children: []core.Node{
 							ui.Icon(lucide.Link, 15.5, ui.Fixed(p.TextMuted)),
 						},
-					},
+					}),
 					core.View{
 						TestID: "mobile-terminal-tools",
 						Label:  tr.Tools,
@@ -586,19 +587,19 @@ func (v View) renderTerminalTab(cx *core.Scope) core.Node {
 								TestID: "mobile-tools-strip",
 								Style:  core.Style{Direction: core.Row, AlignItems: core.AlignCenter},
 								Children: []core.Node{
-									toolChip("mobile-tool-unread", tr.NextUnread, false, func() { store.Dispatch("client.unread.next", nil); toolsOpen.Set(false) }),
-									toolChip("mobile-tool-queue", tr.PromptQueue, queueOpen.Get(), func() { queueOpen.Update(func(v bool) bool { return !v }); toolsOpen.Set(false) }),
-									toolChip("mobile-tool-diff", tr.GitDiff, false, func() { store.Dispatch("client.diff.open", nil); toolsOpen.Set(false) }),
-									toolChip("mobile-tool-browser", tr.Browser, false, func() { store.Dispatch("client.browser.open", nil); toolsOpen.Set(false) }),
-									toolChip("mobile-tool-split-right", tr.SplitRight, false, func() { store.Dispatch("pane.split", map[string]any{"direction": "right"}) }),
-									toolChip("mobile-tool-split-down", tr.SplitDown, false, func() { store.Dispatch("pane.split", map[string]any{"direction": "down"}) }),
-									toolChip("mobile-tool-close-pane", tr.Close, false, func() { store.Dispatch("pane.close", nil) }),
-									toolChip("mobile-tool-clear", tr.MenuClear, false, func() { store.Dispatch("weft.terminal.clear", nil) }),
-									toolChip("mobile-tool-reset", tr.MenuReset, false, func() { store.Dispatch("weft.terminal.reset", nil) }),
-									toolChip("mobile-tool-readonly", tr.PaneLockedBadge, ro, func() { store.Dispatch("pane.readonly.toggle", nil) }),
-									toolChip("mobile-tool-copy-mode", tr.CopyMode, false, func() { store.Dispatch("pane.copy_mode.enter", nil); toolsOpen.Set(false) }),
-									toolChip("mobile-tool-font-dec", "A−", false, func() { store.Dispatch("client.font.decrease", nil) }),
-									toolChip("mobile-tool-font-inc", "A+", false, func() { store.Dispatch("client.font.increase", nil) }),
+									menu.Only(store, "client.unread.next", toolChip("mobile-tool-unread", tr.NextUnread, false, func() { store.Dispatch("client.unread.next", nil); toolsOpen.Set(false) })),
+									menu.Only(store, "client.settings.agents", toolChip("mobile-tool-queue", tr.PromptQueue, queueOpen.Get(), func() { queueOpen.Update(func(v bool) bool { return !v }); toolsOpen.Set(false) })),
+									menu.Only(store, "client.diff.open", toolChip("mobile-tool-diff", tr.GitDiff, false, func() { store.Dispatch("client.diff.open", nil); toolsOpen.Set(false) })),
+									menu.Only(store, "client.browser.open", toolChip("mobile-tool-browser", tr.Browser, false, func() { store.Dispatch("client.browser.open", nil); toolsOpen.Set(false) })),
+									menu.Only(store, "pane.split", toolChip("mobile-tool-split-right", tr.SplitRight, false, func() { store.Dispatch("pane.split", map[string]any{"direction": "right"}) })),
+									menu.Only(store, "pane.split", toolChip("mobile-tool-split-down", tr.SplitDown, false, func() { store.Dispatch("pane.split", map[string]any{"direction": "down"}) })),
+									menu.Only(store, "pane.close", toolChip("mobile-tool-close-pane", tr.Close, false, func() { store.Dispatch("pane.close", nil) })),
+									menu.Only(store, "weft.terminal.clear", toolChip("mobile-tool-clear", tr.MenuClear, false, func() { store.Dispatch("weft.terminal.clear", nil) })),
+									menu.Only(store, "weft.terminal.reset", toolChip("mobile-tool-reset", tr.MenuReset, false, func() { store.Dispatch("weft.terminal.reset", nil) })),
+									menu.Only(store, "pane.readonly.toggle", toolChip("mobile-tool-readonly", tr.PaneLockedBadge, ro, func() { store.Dispatch("pane.readonly.toggle", nil) })),
+									menu.Only(store, "pane.copy_mode.enter", toolChip("mobile-tool-copy-mode", tr.CopyMode, false, func() { store.Dispatch("pane.copy_mode.enter", nil); toolsOpen.Set(false) })),
+									menu.Only(store, "client.font.decrease", toolChip("mobile-tool-font-dec", "A−", false, func() { store.Dispatch("client.font.decrease", nil) })),
+									menu.Only(store, "client.font.increase", toolChip("mobile-tool-font-inc", "A+", false, func() { store.Dispatch("client.font.increase", nil) })),
 								},
 							},
 						},
@@ -1881,7 +1882,7 @@ func (v View) renderBottomBar(cx *core.Scope) core.Node {
 		Children: []core.Node{
 			tabBtn("terminal", "mobile-tab-terminal", lucide.Terminal, func() string { return store.Strings().MobileTabTerminal }, false),
 			tabBtn("sessions", "mobile-tab-sessions", lucide.Layers, func() string { return store.Strings().MobileTabSessions }, false),
-			tabBtn("devices", "mobile-tab-devices", lucide.Smartphone, func() string { return store.Strings().MobileTabDevices }, true),
+			menu.Only(store, state.ActionHosts, tabBtn("devices", "mobile-tab-devices", lucide.Smartphone, func() string { return store.Strings().MobileTabDevices }, true)),
 		},
 	}
 }

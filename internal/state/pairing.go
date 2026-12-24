@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/client"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
+	"github.com/nsgo-dev/nsgo/core"
 )
 
 const defaultPairSessionTTL = 5 * time.Minute
@@ -58,7 +58,7 @@ func (s *Store) OpenPairModal() {
 	cb := s.clientBackend()
 	if cb == nil || !cb.Connected() {
 		if core.Untracked(s.cx, s.PairingStatus.Get) == nil {
-			s.PairingError.Set("Connect to a Weft server with WebSocket enabled to pair mobile devices.")
+			s.PairingError.Set("Connect to a "+s.AppName()+" server with WebSocket enabled to pair mobile devices.")
 		}
 		return
 	}
@@ -125,7 +125,7 @@ func (s *Store) RefreshPairingStatus() {
 func (s *Store) OpenPairingSession() {
 	cb := s.clientBackend()
 	if cb == nil || !cb.Connected() {
-		s.PairingError.Set("Connect to a Weft server with WebSocket enabled to generate a QR code.")
+		s.PairingError.Set("Connect to a "+s.AppName()+" server with WebSocket enabled to generate a QR code.")
 		return
 	}
 	s.PairingError.Set("")
@@ -345,7 +345,7 @@ func (s *Store) DisconnectRemote() {
 	s.Sessions = nil
 
 	useDemo := s.opts.DemoMode || !s.isDesktopEnv()
-	s.useBackend(NewLocalBackend(useDemo), "local")
+	s.useBackend(s.newLocalBackend(useDemo), "local")
 	s.ConnectedHostID.Set("local")
 	if useDemo {
 		s.ConnectedHostName.Set(s.Strings().DemoShell)
@@ -371,7 +371,7 @@ func (s *Store) StartMobilePairURI(rawURI string) {
 	}
 
 	ctx := s.beginMobilePair()
-	deviceName, platform := mobileDeviceIdentity()
+	deviceName, platform := s.mobileDeviceIdentity()
 
 	go func() {
 		res, err := client.PairWithURI(ctx, rawURI, deviceName, platform, func(req protocol.PairRequestResponse) {
@@ -410,7 +410,7 @@ func (s *Store) StartMobilePairCode(hostPort, code string) {
 	}
 
 	ctx := s.beginMobilePair()
-	deviceName, platform := mobileDeviceIdentity()
+	deviceName, platform := s.mobileDeviceIdentity()
 
 	go func() {
 		res, err := client.PairWithCode(ctx, hostPort, code, deviceName, platform, func(req protocol.PairRequestResponse) {
@@ -528,17 +528,17 @@ func (s *Store) finishMobilePair(ctx context.Context, res *protocol.PairPollResp
 	})
 }
 
-func mobileDeviceIdentity() (deviceName, platform string) {
+func (s *Store) mobileDeviceIdentity() (deviceName, platform string) {
 	platform = runtime.GOOS + "/" + runtime.GOARCH
 	switch runtime.GOOS {
 	case "ios":
-		deviceName = "Weft iOS"
+		deviceName = s.AppName() + " iOS"
 	case "android":
-		deviceName = "Weft Android"
+		deviceName = s.AppName() + " Android"
 	case "js":
-		deviceName = "Weft Web"
+		deviceName = s.AppName() + " Web"
 	default:
-		deviceName = "Weft Mobile"
+		deviceName = s.AppName() + " Mobile"
 	}
 	if hn, err := os.Hostname(); err == nil && strings.TrimSpace(hn) != "" {
 		deviceName = strings.TrimSpace(hn)

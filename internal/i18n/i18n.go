@@ -1,6 +1,7 @@
 package i18n
 
 import (
+	"reflect"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -884,4 +885,18 @@ func Resolve(cx *core.Scope, override Lang) Strings {
 		}
 	}
 	return en
+}
+
+// WithAppName returns s with the product called name.
+func WithAppName(s Strings, name string) Strings {
+	if name == "Weft" {
+		return s
+	}
+	v := reflect.ValueOf(&s).Elem()
+	for i := range v.NumField() {
+		if f := v.Field(i); f.Kind() == reflect.String {
+			f.SetString(strings.ReplaceAll(f.String(), "Weft", name))
+		}
+	}
+	return s
 }

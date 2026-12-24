@@ -11,12 +11,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/nsgo/base/terminal"
-	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/config"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/layout"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/sysinfo"
+	"github.com/nsgo-dev/nsgo/base/terminal"
+	"github.com/nsgo-dev/nsgo/core"
 )
 
 func (s *Store) createSpecialBlockWithID(blockID, flavor, label, urlStr, filePath, diffSource, pwd string) *BlockState {
@@ -40,7 +40,7 @@ func (s *Store) createSpecialBlockWithID(blockID, flavor, label, urlStr, filePat
 	} else if filePath != "" {
 		title = filepath.Base(filePath)
 	}
-	if pwd == "" {
+	if pwd == "" && !strings.HasPrefix(flavor, HostFlavorPrefix) {
 		if wd, err := os.Getwd(); err == nil {
 			pwd = wd
 		}
@@ -486,7 +486,7 @@ func (s *Store) refreshBlockGitAsync(blockID, dir string) {
 
 // ListRecipes returns built-in and user-saved workspace layout recipes.
 func (s *Store) ListRecipes() []config.Recipe {
-	recipes, err := config.LoadRecipes("")
+	recipes, err := config.LoadRecipes(s.recipesDir())
 	if err != nil {
 		return config.BuiltInRecipes()
 	}
@@ -507,7 +507,7 @@ func (s *Store) SaveRecipe(name, desc string) {
 		}
 		recipe.Windows = append(recipe.Windows, rw)
 	}
-	if _, err := config.SaveRecipe("", recipe); err != nil {
+	if _, err := config.SaveRecipe(s.recipesDir(), recipe); err != nil {
 		s.Notify("Save recipe failed: " + err.Error())
 		return
 	}
@@ -565,7 +565,7 @@ func (s *Store) OpenRecipe(name string) {
 		}()
 		return
 	}
-	recipe, ok, err := config.GetRecipe("", name)
+	recipe, ok, err := config.GetRecipe(s.recipesDir(), name)
 	if err != nil || !ok {
 		s.Notify("Recipe not found: " + name)
 		return
@@ -707,6 +707,12 @@ func (s *Store) ClearAgentInbox() {
 // in Weft's built-in Browser split pane; local files open in built-in Markdown/File panes;
 // external URLs fall through to the OS browser.
 func (s *Store) HandleTerminalLink(link terminal.Link) bool {
+	if e := s.opts.Embed; e != nil {
+		return e.OnOpenLink != nil && e.OnOpenLink(link)
+	}
+	if !s.Allowed("client.browser.open") {
+		return false
+	}
 	if link.Path != "" {
 		fi, err := os.Stat(link.Path)
 		if err == nil && !fi.IsDir() {
@@ -731,6 +737,9 @@ func (s *Store) HandleTerminalLink(link terminal.Link) bool {
 // OpenLocalFiles handles OS-level file opens (Finder/Dock) by opening files in built-in
 // Markdown/File viewer split panes.
 func (s *Store) OpenLocalFiles(paths []string) {
+	if !s.Allowed("client.file.open_pane") {
+		return
+	}
 	for _, p := range paths {
 		p = strings.TrimSpace(p)
 		if p == "" {

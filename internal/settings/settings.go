@@ -8,6 +8,7 @@ import (
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
 	"github.com/nsgo-dev/nsgo-terminal/internal/i18n"
+	"github.com/nsgo-dev/nsgo-terminal/internal/menu"
 	"github.com/nsgo-dev/nsgo-terminal/internal/motion"
 	"github.com/nsgo-dev/nsgo-terminal/internal/state"
 	"github.com/nsgo-dev/nsgo-terminal/internal/theme"
@@ -210,6 +211,13 @@ func (v View) Render(cx *core.Scope) core.Node {
 	}
 }
 
+// categoryActions are the actions without which a category has nothing to set.
+var categoryActions = map[state.SettingsCategory]string{
+	state.SettingsAgents:  "client.settings.agents",
+	state.SettingsHosts:   state.ActionHosts,
+	state.SettingsDevices: "client.pair_device",
+}
+
 func (v View) renderNav(cx *core.Scope, isCompact func() bool) core.Node {
 	store := v.Store
 	type navSpec struct {
@@ -231,6 +239,9 @@ func (v View) renderNav(cx *core.Scope, isCompact func() bool) core.Node {
 	var nodes []core.Node
 	for _, it := range items {
 		it := it
+		if action := categoryActions[it.cat]; action != "" && !store.Allowed(action) {
+			continue
+		}
 		nodes = append(nodes, core.View{
 			TestID: "settings-cat-" + string(it.cat),
 			OnPress: func(core.PressEvent) {
@@ -382,18 +393,18 @@ func (v View) renderInterface(cx *core.Scope) core.Node {
 			toggleRow(store, tr.TransparentBG, "setting-transparent",
 				func() bool { return store.Settings.Get().Transparent },
 				func(on bool) { store.UpdateSettings(func(st *state.Settings) { st.Transparent = on }) }),
-			toggleRow(store, tr.ShowStatusBar, "setting-status-bar",
+			menu.Only(store, "client.statusbar.toggle", toggleRow(store, tr.ShowStatusBar, "setting-status-bar",
 				func() bool { return store.Settings.Get().ShowStatusBar },
-				func(on bool) { store.UpdateSettings(func(st *state.Settings) { st.ShowStatusBar = on }) }),
-			toggleRow(store, "Quick Terminal (Alt+`)", "setting-quick-terminal",
+				func(on bool) { store.UpdateSettings(func(st *state.Settings) { st.ShowStatusBar = on }) })),
+			menu.Only(store, "client.quick_terminal.toggle", toggleRow(store, "Quick Terminal (Alt+`)", "setting-quick-terminal",
 				func() bool { return store.Settings.Get().QuickTerminalEnabled },
-				func(on bool) { store.UpdateSettings(func(st *state.Settings) { st.QuickTerminalEnabled = on }) }),
-			toggleRow(store, "Menu Bar Tray Icon", "setting-tray-icon",
+				func(on bool) { store.UpdateSettings(func(st *state.Settings) { st.QuickTerminalEnabled = on }) })),
+			menu.Only(store, "client.quick_terminal.toggle", toggleRow(store, "Menu Bar Tray Icon", "setting-tray-icon",
 				func() bool { return store.Settings.Get().ShowTrayIcon },
-				func(on bool) { store.UpdateSettings(func(st *state.Settings) { st.ShowTrayIcon = on }) }),
-			toggleRow(store, "Allow Remote UI Control", "setting-remote-control",
+				func(on bool) { store.UpdateSettings(func(st *state.Settings) { st.ShowTrayIcon = on }) })),
+			menu.Only(store, "client.pair_device", toggleRow(store, "Allow Remote UI Control", "setting-remote-control",
 				func() bool { return store.Settings.Get().AllowRemoteControl },
-				func(on bool) { store.UpdateSettings(func(st *state.Settings) { st.AllowRemoteControl = on }) }),
+				func(on bool) { store.UpdateSettings(func(st *state.Settings) { st.AllowRemoteControl = on }) })),
 			settingRow(store, "Import Ghostty Config", core.View{
 				TestID: "setting-import-ghostty",
 				OnPress: func(core.PressEvent) {
@@ -1057,13 +1068,13 @@ func (v View) renderKeybindings(cx *core.Scope) core.Node {
 						},
 					},
 				},
-				ui.Button{
+				menu.Only(store, "client.config.reload", ui.Button{
 					TestID:  "settings-reload-config",
 					Text:    tr.ReloadConfig,
 					Variant: ui.ButtonSecondary,
 					Icon:    lucide.RefreshCw,
 					OnPress: func() { store.Dispatch("client.config.reload", nil) },
-				},
+				}),
 			},
 		})
 

@@ -3,13 +3,14 @@ package app
 import (
 	"fmt"
 
+	"github.com/nsgo-dev/nsgo-terminal/internal/menu"
+	"github.com/nsgo-dev/nsgo-terminal/internal/pane"
+	"github.com/nsgo-dev/nsgo-terminal/internal/state"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
-	"github.com/nsgo-dev/nsgo-terminal/internal/pane"
-	"github.com/nsgo-dev/nsgo-terminal/internal/state"
-	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
 )
 
 // installQuickTerminalAndTray wires Ghostty-style Global Quick Terminal (top-docked
@@ -47,7 +48,7 @@ func installQuickTerminalAndTray(cx *core.Scope, store *state.Store) {
 						body = core.View{
 							Style: core.Style{FlexGrow: 1, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
 							Children: []core.Node{
-								core.Text{Content: "Weft Quick Terminal", Style: core.Style{FontSize: 13, Color: p.TextMuted}},
+								core.Text{Content: store.AppName() + " Quick Terminal", Style: core.Style{FontSize: 13, Color: p.TextMuted}},
 							},
 						}
 					}
@@ -147,24 +148,24 @@ func installQuickTerminalAndTray(cx *core.Scope, store *state.Store) {
 				working++
 			}
 		}
-		title := "Weft"
+		title := store.AppName()
 		if blocked > 0 {
-			title = fmt.Sprintf("Weft (%d!)", blocked)
+			title += fmt.Sprintf(" (%d!)", blocked)
 		} else if working > 0 {
-			title = fmt.Sprintf("Weft (%d)", working)
+			title += fmt.Sprintf(" (%d)", working)
 		}
 		if tray == nil {
 			tray = desktop.NewTray(cx, desktop.TrayOptions{
 				Title:   title,
-				Tooltip: "Weft Terminal Multiplexer",
+				Tooltip: store.AppName() + " Terminal Multiplexer",
 				Menu: func() []desktop.MenuItem {
-					return []desktop.MenuItem{
+					return menu.Tidy([]desktop.MenuItem{
 						{Label: "Toggle Quick Terminal", OnSelect: toggleQuickPanel},
-						{Label: "Jump to Next Unread Agent", OnSelect: func() { store.Dispatch("client.unread.next", nil) }},
+						menu.Item(store, "Jump to Next Unread Agent", "", "client.unread.next", nil),
 						{Separator: true},
-						{Label: "New Window", OnSelect: func() { store.Dispatch("client.window.new", nil) }},
-						{Label: "Settings…", OnSelect: func() { store.Dispatch("client.settings", nil) }},
-					}
+						menu.Item(store, "New Window", "", "client.window.new", nil),
+						menu.Item(store, "Settings…", "", "client.settings", nil),
+					})
 				},
 			})
 		} else {

@@ -1,17 +1,15 @@
 package main
 
-import (
-	"github.com/nsgo-dev/nsgo"
-	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo-terminal/internal/app"
-)
+import "github.com/nsgo-dev/nsgo-terminal/pkg/app"
+
+const version = "0.1.1"
 
 func main() {
-	opts := launchOptions()
-	nsgo.Run(
-		app.NewRoot(opts, nil),
-		nsgo.WindowSize(1280, 800),
-		nsgo.Appearance(core.AppearanceDark),
-		nsgo.WindowMaterial(core.WindowMaterialSidebar),
-	)
+	app.Run(app.Options{
+		Name:          "Weft",
+		ID:            "weft",
+		Version:       version,
+		ServerCommand: "weft",
+		Listen:        "0.0.0.0:7502",
+	})
 }

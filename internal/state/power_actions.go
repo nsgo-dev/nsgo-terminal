@@ -21,6 +21,9 @@ func (s *Store) renameTab(windowID, label string) {
 	for _, sess := range s.Sessions {
 		for _, w := range sess.Windows {
 			if w.WindowID == windowID {
+				if w.Label == "" && label == s.WindowTitle(w) {
+					return // The tab goes on following its pane.
+				}
 				w.Label = label
 				s.bump()
 				if rs, ok := s.backend.(RemoteSyncer); ok {

@@ -98,7 +98,11 @@ func ResolveTerminalTheme(name string, dark bool) *terminal.Theme {
 
 // Compute derives harmonious Weft chrome surfaces from the active Ghostty theme and NSGo palette.
 func Compute(cx *core.Scope, dark bool, themeName string, tintWithTheme bool) ChromePalette {
-	th := ResolveTerminalTheme(themeName, dark)
+	return ComputeFrom(cx, dark, ResolveTerminalTheme(themeName, dark), tintWithTheme)
+}
+
+// ComputeFrom is Compute for a theme that has no Ghostty name.
+func ComputeFrom(cx *core.Scope, dark bool, th *terminal.Theme, tintWithTheme bool) ChromePalette {
 	bg := th.Background
 	fg := th.Foreground
 	if bg == 0 {

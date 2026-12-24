@@ -14,6 +14,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo/base/terminal"
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo-terminal/internal/hostconn"
 	"github.com/nsgo-dev/nsgo-terminal/internal/i18n"
 	"github.com/nsgo-dev/nsgo-terminal/internal/theme"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/agent"
@@ -73,6 +74,10 @@ type BlockState struct {
 	URL            string
 	FilePath       string
 	DiffSource     string
+	SessionID      string // the host app's name for the session, when it provides one
+	Conn           *hostconn.Conn
+	Link           hostconn.State
+	LinkError      string
 	Title          string
 	Pwd            string
 	ShellPID       int
@@ -134,6 +139,25 @@ type Options struct {
 	AppleKeys         *bool
 	OnNewWindow       func()
 	EnsureLocalServer func() bool
+
+	// AppName replaces "Weft" wherever the product is named.
+	AppName string
+	// Defaults changes the settings a new user starts with.
+	Defaults func(*Settings)
+	// Localize changes the UI strings.
+	Localize func(*i18n.Strings)
+	// Allow tells which actions, by canonical name, exist. All do when it is nil.
+	Allow func(action string) bool
+	// NoAgents leaves out the detection of coding agents, NoLua the Lua configuration.
+	NoAgents bool
+	NoLua    bool
+	Commands []HostCommand
+	// Panes are the kinds of pane the host app renders, by flavor.
+	Panes map[string]HostPane
+	// Open provides terminal sessions instead of Weft's own backends.
+	Open hostconn.OpenFunc
+	// Embed makes the Store a component of a host app.
+	Embed *Embedding
 }
 
 // Store is the central reactive state store for Weft Terminal.
@@ -222,23 +246,38 @@ type Store struct {
 	tabSeq     int
 	blockSeq   int
 	toastSeq   uint64
+
+	opening   *BlockState // the block whose terminal the backend is opening
+	nextSpec  *BlockSpec  // what the next pane shows, from OpenWith
+	autoFocus bool        // panes of an embedded Store take the focus as they mount
 }
 
 // NewStore initializes a Store bound to cx, booting either ClientBackend or LocalBackend.
 func NewStore(cx *core.Scope, opts Options) *Store {
-	persistedHosts := core.NewPersisted[[]SavedPairedHost](cx, "weft.paired_hosts", nil, core.PersistOptions{Version: 1})
-	savedHosts := append([]SavedPairedHost(nil), persistedHosts.GetUntracked()...)
-	persistedSnippets := core.NewPersisted[[]Snippet](cx, "weft.snippets", DefaultSnippets(), core.PersistOptions{Version: 1})
-	savedSnippets := append([]Snippet(nil), persistedSnippets.GetUntracked()...)
-	if len(savedSnippets) == 0 {
-		savedSnippets = DefaultSnippets()
+	var (
+		persistedHosts    *core.Persisted[[]SavedPairedHost]
+		persistedSnippets *core.Persisted[[]Snippet]
+		savedHosts        []SavedPairedHost
+		savedSnippets     []Snippet
+	)
+	if opts.Embed == nil {
+		persistedHosts = core.NewPersisted[[]SavedPairedHost](cx, "weft.paired_hosts", nil, core.PersistOptions{Version: 1})
+		savedHosts = append(savedHosts, persistedHosts.GetUntracked()...)
+		persistedSnippets = core.NewPersisted[[]Snippet](cx, "weft.snippets", DefaultSnippets(), core.PersistOptions{Version: 1})
+		savedSnippets = append(savedSnippets, persistedSnippets.GetUntracked()...)
+		if len(savedSnippets) == 0 {
+			savedSnippets = DefaultSnippets()
+		}
 	}
 
 	initSettings := DefaultSettings()
+	if opts.Defaults != nil {
+		opts.Defaults(&initSettings)
+	}
 	initSidebarWidth := DefaultSidebarWidth
 	var persistedSettings *core.Persisted[PersistedSettings]
-	if !opts.DemoMode {
-		persistedSettings = core.NewPersisted[PersistedSettings](cx, "weft.settings", DefaultPersistedSettings(), core.PersistOptions{Version: 1})
+	if !opts.DemoMode && opts.Embed == nil {
+		persistedSettings = core.NewPersisted[PersistedSettings](cx, "weft.settings", initSettings.ToPersisted(DefaultSidebarWidth), core.PersistOptions{Version: 1})
 		initSettings, initSidebarWidth = ApplyPersisted(persistedSettings.GetUntracked())
 	}
 
@@ -300,15 +339,19 @@ func NewStore(cx *core.Scope, opts Options) *Store {
 	s.paletteMemo = core.NewMemo(cx, func() theme.ChromePalette {
 		st := s.Settings.Get()
 		dark := s.IsDark()
-		name := st.LightTheme
-		if dark {
-			name = st.DarkTheme
-		}
-		return theme.Compute(s.cx, dark, name, st.TintWithTheme)
+		return theme.ComputeFrom(s.cx, dark, st.TerminalTheme(dark), st.TintWithTheme)
 	})
 	s.stringsMemo = core.NewMemo(cx, func() i18n.Strings {
-		return i18n.Resolve(s.cx, s.Settings.Get().Language)
+		return s.localize(i18n.Resolve(s.cx, s.Settings.Get().Language))
 	})
+
+	if opts.Embed != nil {
+		s.applyConfigSnapshot(&config.Snapshot{Bindings: opts.Embed.Bindings})
+		s.useBackend(s.newLocalBackend(s.opts.DemoMode), "local")
+		s.CreateSession("")
+		cx.Cleanup(s.Close)
+		return s
+	}
 
 	s.initConfig()
 	s.initBackend()
@@ -328,7 +371,7 @@ func NewStore(cx *core.Scope, opts Options) *Store {
 
 	// On phone/mobile viewports without an active remote server connection, land on Devices
 	// pairing hub; if a paired host is already saved (and not in demo/test mode), auto-reconnect.
-	if !s.isDesktopEnv() && !s.IsRemoteConnected() {
+	if !s.isDesktopEnv() && !s.IsRemoteConnected() && s.Allowed(ActionHosts) {
 		s.MobileTab.Set("devices")
 		if !s.opts.DemoMode && len(savedHosts) > 0 {
 			h := savedHosts[0]
@@ -345,6 +388,10 @@ func NewStore(cx *core.Scope, opts Options) *Store {
 }
 
 func (s *Store) initConfig() {
+	if s.opts.NoLua {
+		s.applyConfigSnapshot(&config.Snapshot{Bindings: config.DefaultBindingsWith(s.isAppleKeys())})
+		return
+	}
 	var cfgOpts []config.Option
 	if s.opts.AppleKeys != nil {
 		cfgOpts = append(cfgOpts, config.WithAppleKeys(*s.opts.AppleKeys))
@@ -369,7 +416,10 @@ func (s *Store) initConfig() {
 }
 
 func (s *Store) applyConfigSnapshot(snap *config.Snapshot) {
-	enriched := enrichDefaultChords(snap, s.isAppleKeys())
+	enriched := snap
+	if s.opts.Embed == nil {
+		enriched = enrichDefaultChords(s.withCommands(snap), s.isAppleKeys())
+	}
 	if s.matcher == nil {
 		s.matcher = config.NewMatcherWith(enriched, s.isAppleKeys())
 	} else {
@@ -486,7 +536,7 @@ func (s *Store) initBackend() {
 			}
 		}
 	}
-	s.useBackend(NewLocalBackend(s.opts.DemoMode), "local")
+	s.useBackend(s.newLocalBackend(s.opts.DemoMode), "local")
 	s.CreateSession("Main")
 }
 
@@ -715,7 +765,7 @@ func (s *Store) windowFromView(wv protocol.WindowView) *WindowState {
 					blk.GitBranch = bv.GitBranch
 					blk.GitDirty = bv.GitDirty
 				}
-				if bv.Status != nil {
+				if bv.Status != nil && !s.opts.NoAgents {
 					blk.Status = *bv.Status
 				}
 				if bv.QueuedPrompts > 0 {
@@ -904,7 +954,7 @@ func (s *Store) reconcileRemoteViews(views []protocol.SessionView) {
 							blk.DiffSource = bv.DiffSource
 							metaChanged = true
 						}
-						if bv.Status != nil && (blk.Status.State != bv.Status.State || blk.Status.Message != bv.Status.Message || blk.Status.Label != bv.Status.Label) {
+						if bv.Status != nil && !s.opts.NoAgents && (blk.Status.State != bv.Status.State || blk.Status.Message != bv.Status.Message || blk.Status.Label != bv.Status.Label) {
 							blk.Status = *bv.Status
 							metaChanged = true
 						}
@@ -1220,7 +1270,7 @@ func (s *Store) Strings() i18n.Strings {
 	if s.stringsMemo != nil {
 		return s.stringsMemo.Get()
 	}
-	return i18n.Resolve(s.cx, s.Settings.Get().Language)
+	return s.localize(i18n.Resolve(s.cx, s.Settings.Get().Language))
 }
 
 // IsDark reports whether Weft is currently rendering in dark mode.
@@ -1255,11 +1305,7 @@ func (s *Store) Palette() theme.ChromePalette {
 	}
 	st := s.Settings.Get()
 	dark := s.IsDark()
-	name := st.LightTheme
-	if dark {
-		name = st.DarkTheme
-	}
-	return theme.Compute(s.cx, dark, name, st.TintWithTheme)
+	return theme.ComputeFrom(s.cx, dark, st.TerminalTheme(dark), st.TintWithTheme)
 }
 
 // PassKeys returns all key strokes the terminal view should forward to Weft.
@@ -1352,6 +1398,9 @@ func (s *Store) ActiveBlock() *BlockState {
 
 // newBlock allocates a new BlockState with a live terminal and OSC parser.
 func (s *Store) newBlock(label string) *BlockState {
+	if s.opts.Embed != nil {
+		return s.newEmbeddedBlock()
+	}
 	s.blockSeq++
 	if label == "" {
 		label = fmt.Sprintf("shell %d", s.blockSeq)
@@ -1360,14 +1409,24 @@ func (s *Store) newBlock(label string) *BlockState {
 }
 
 func (s *Store) createBlockWithID(blockID, label string) *BlockState {
+	return s.createBlockFrom(blockID, label, BlockSpec{Dir: "~"})
+}
+
+func (s *Store) createBlockFrom(blockID, label string, spec BlockSpec) *BlockState {
 	blk := &BlockState{
 		BlockID:   blockID,
+		SessionID: spec.SessionID,
 		Label:     label,
 		Title:     label,
-		Pwd:       "~",
+		Pwd:       spec.Dir,
 		Status:    protocol.ProgramStatus{State: protocol.ProgramStateIdle},
 		Ref:       &terminal.Ref{},
 		CreatedAt: time.Now(),
+	}
+	if s.opts.NoAgents || s.opts.Embed != nil {
+		blk.Terminal = s.openTerminalForBlock(blk)
+		s.Blocks[blockID] = blk
+		return blk
 	}
 	blk.AgentDetector = agent.NewDetector(func(st protocol.ProgramStatus) {
 		s.post(func() {
@@ -1449,7 +1508,7 @@ func (s *Store) openTerminalForBlock(blk *BlockState) *terminal.Terminal {
 		return nil
 	}
 	blockID := blk.BlockID
-	isLocal := s.backend.Kind() == "local"
+	isLocal := s.backend.Kind() != "remote"
 	cb := BlockCallbacks{
 		OnTitle: func(id, title string) {
 			if isLocal && blk.AgentDetector != nil {
@@ -1493,6 +1552,23 @@ func (s *Store) openTerminalForBlock(blk *BlockState) *terminal.Terminal {
 			if isLocal && blk.AgentDetector != nil {
 				blk.AgentDetector.FeedBell()
 			}
+			if e := s.opts.Embed; e != nil && e.OnBell != nil {
+				s.post(func() {
+					if b := s.Blocks[id]; b != nil {
+						e.OnBell(b)
+					}
+				})
+			}
+		},
+		OnNotification: func(id, title, body string) {
+			// Weft's own terminals report notifications through OSCParser.
+			if e := s.opts.Embed; e != nil && e.OnNotification != nil {
+				s.post(func() {
+					if b := s.Blocks[id]; b != nil {
+						e.OnNotification(b, title, body)
+					}
+				})
+			}
 		},
 		OnCommandMark: func(id string, mark terminal.CommandMark) {
 			if isLocal && blk.AgentDetector != nil {
@@ -1509,6 +1585,8 @@ func (s *Store) openTerminalForBlock(blk *BlockState) *terminal.Terminal {
 		},
 	}
 	settings := core.Untracked(s.cx, s.Settings.Get)
+	s.opening = blk
+	defer func() { s.opening = nil }()
 	term, err := s.backend.OpenBlockTerminal(context.Background(), blockID, settings, cb)
 	if err != nil {
 		return nil
@@ -1530,7 +1608,7 @@ func (s *Store) findWindowByBlock(blockID string) *WindowState {
 // UpdateBlockStatus updates a block's OSC 7501 program status and marks background tabs unread if appropriate.
 func (s *Store) UpdateBlockStatus(blockID string, st protocol.ProgramStatus) {
 	blk := s.Blocks[blockID]
-	if blk == nil {
+	if blk == nil || s.opts.NoAgents {
 		return
 	}
 	prevState := blk.Status.State
@@ -1568,7 +1646,7 @@ func (s *Store) UpdateBlockStatus(blockID string, st protocol.ProgramStatus) {
 					title = blk.Title
 				}
 				if title == "" {
-					title = "Weft"
+					title = s.AppName()
 				}
 				body := st.Message
 				if body == "" {
@@ -1593,11 +1671,11 @@ func (s *Store) UpdateBlockStatus(blockID string, st protocol.ProgramStatus) {
 }
 
 func (s *Store) showOSNotification(blockID, title, body string) {
-	if s.cx == nil || s.opts.DemoMode {
+	if s.cx == nil || s.opts.DemoMode || s.opts.Embed != nil {
 		return
 	}
 	if title == "" {
-		title = "Weft"
+		title = s.AppName()
 	}
 	_ = s.cx.ShowNotification(core.Notification{
 		ID:    "weft-block:" + blockID,
@@ -1607,7 +1685,7 @@ func (s *Store) showOSNotification(blockID, title, body string) {
 }
 
 func (s *Store) refreshBadge() {
-	if s.cx == nil || s.opts.DemoMode {
+	if s.cx == nil || s.opts.DemoMode || s.opts.Embed != nil {
 		return
 	}
 	count := 0
@@ -1757,6 +1835,14 @@ func (s *Store) CreateSession(label string) *SessionState {
 		s.bump()
 		return sess
 	}
+	if s.opts.Embed != nil {
+		wins, active := s.firstWindows()
+		sess := &SessionState{SessionID: protocol.NewSessionID(), ActiveWindowID: active, Windows: wins}
+		s.Sessions = append(s.Sessions, sess)
+		s.ActiveSessionID.Set(sess.SessionID)
+		s.bump()
+		return sess
+	}
 	blk := s.newBlock("zsh")
 	winID := protocol.NewWindowID()
 	s.tabSeq++
@@ -1891,6 +1977,14 @@ func (s *Store) handleBlockExit(id string, code int) {
 	b.ExitCode = code
 	s.bumpStatus()
 	s.bump()
+	if e := s.opts.Embed; e != nil {
+		if e.OnExit != nil {
+			e.OnExit(b)
+		}
+		if e.KeepExited || s.Blocks[id] != b {
+			return
+		}
+	}
 
 	if s.opts.DemoMode || code != 0 {
 		return
@@ -1947,6 +2041,7 @@ func (s *Store) RestartBlock(blockID string) {
 		}
 		blk.Exited = false
 		blk.ExitCode = 0
+		blk.SessionID, blk.Conn = "", nil
 		blk.Terminal = s.openTerminalForBlock(blk)
 		s.focusBlockRef(blockID)
 		s.bump()
@@ -2259,7 +2354,7 @@ func (s *Store) ConnectHost(hostID string) {
 					}
 					s.disposeAllBlocks()
 					s.Sessions = nil
-					s.useBackend(NewLocalBackend(s.opts.DemoMode), "local")
+					s.useBackend(s.newLocalBackend(s.opts.DemoMode), "local")
 					s.ConnectedHostName.Set("Local")
 					s.CreateSession("Main")
 					s.Notify("Connected to Local")
@@ -2270,7 +2365,7 @@ func (s *Store) ConnectHost(hostID string) {
 		}
 		s.disposeAllBlocks()
 		s.Sessions = nil
-		s.useBackend(NewLocalBackend(s.opts.DemoMode), "local")
+		s.useBackend(s.newLocalBackend(s.opts.DemoMode), "local")
 		s.ConnectedHostName.Set("Local")
 		s.CreateSession("Main")
 		s.Notify("Connected to Local")
@@ -2327,7 +2422,7 @@ func (s *Store) UpdateSettings(fn func(*Settings)) {
 			}
 		}
 	}
-	if st.ColorScheme != prevScheme && s.cx != nil {
+	if st.ColorScheme != prevScheme && s.cx != nil && s.opts.Embed == nil {
 		switch st.ColorScheme {
 		case "dark":
 			s.cx.SetAppearance(core.AppearanceDark)

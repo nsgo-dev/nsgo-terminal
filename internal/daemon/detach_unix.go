@@ -1,6 +1,6 @@
-//go:build !windows
+//go:build !windows && !js && !ios && !android
 
-package main
+package daemon
 
 import (
 	"os"

@@ -3,15 +3,16 @@ package tabbar
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/desktop"
-	"github.com/nsgo-dev/nsgo/icons/lucide"
-	"github.com/nsgo-dev/nsgo/ui"
+	"github.com/nsgo-dev/nsgo-terminal/internal/menu"
 	"github.com/nsgo-dev/nsgo-terminal/internal/motion"
 	"github.com/nsgo-dev/nsgo-terminal/internal/state"
 	"github.com/nsgo-dev/nsgo-terminal/internal/theme"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/layout"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
+	"github.com/nsgo-dev/nsgo/icons/lucide"
+	"github.com/nsgo-dev/nsgo/ui"
 )
 
 // View renders the unified Weft title/tab bar inside the elevated workspace card:
@@ -62,12 +63,18 @@ func (v View) Render(cx *core.Scope) core.Node {
 		return sess, nil
 	}
 
+	// Only a tab bar at the top of the window moves it.
+	drag := core.WindowDragOn
+	if store.Embedded() {
+		drag = core.WindowDragInherit
+	}
+
 	return core.View{
 		Style: core.Style{Position: core.Relative, FlexShrink: core.NoShrink, ZIndex: 20},
 		Children: []core.Node{
 			core.View{
 				TestID:  "tabbar",
-				Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOn},
+				Desktop: core.DesktopViewProps{WindowDrag: drag},
 				StyleFunc: func() core.Style {
 					p := store.Palette()
 					h := core.Points(40)
@@ -81,7 +88,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 						rev = 1.0
 					}
 					leftPad := core.Points(10)
-					if desktop.IsAvailable(cx) {
+					if desktop.IsAvailable(cx) && !store.Embedded() {
 						if tb := desktop.TitleBar(cx); tb.Left > 0 {
 							// Smoothly glide clear of macOS traffic lights as sidebar slides away.
 							closedPad := tb.Left + 10
@@ -102,7 +109,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 				},
 				Children: []core.Node{
 					// Quiet sidebar toggle (hover-only chrome, never a loud box)
-					toolBtn(store, lucide.PanelLeft, store.Strings().ToggleSidebar, "toolbar-sidebar-toggle", nil, func() {
+					toolBtn(store, "client.sidebar.toggle", lucide.PanelLeft, store.Strings().ToggleSidebar, "toolbar-sidebar-toggle", nil, func() {
 						store.Dispatch("client.sidebar.toggle", nil)
 					}),
 
@@ -159,7 +166,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 												}
 											},
 											OnContextMenu: func(ev core.ContextMenuEvent) {
-												if !desktop.IsAvailable(cx) {
+												if !desktop.IsAvailable(cx) || !store.Allowed(state.ActionContextMenu) {
 													return
 												}
 												_, w := findWindow(winID)
@@ -180,16 +187,22 @@ func (v View) Render(cx *core.Scope) core.Node {
 														},
 													}
 												}
-												desktop.PopupMenu(cx, []desktop.MenuItem{
+												broadcast := menu.Checked(menu.Item(store, tr.BroadcastInput, "", "pane.broadcast.toggle", nil), bcast)
+												toggleBroadcast := broadcast.OnSelect
+												broadcast.OnSelect = func() {
+													if sess, _ := findWindow(winID); sess != nil {
+														store.SelectWindow(sess.SessionID, winID)
+													}
+													toggleBroadcast()
+												}
+												desktop.PopupMenu(cx, menu.Tidy([]desktop.MenuItem{
 													{Label: tr.Rename, OnSelect: func() {
 														if w != nil {
-															renameBuf.Set(w.Label)
+															renameBuf.Set(store.WindowTitle(w))
 														}
 														store.RenamingWindowID.Set(winID)
 													}},
-													{Label: tr.DuplicateTab, OnSelect: func() {
-														store.Dispatch("client.tab.duplicate", map[string]any{"window_id": winID})
-													}},
+													menu.Item(store, tr.DuplicateTab, "", "client.tab.duplicate", map[string]any{"window_id": winID}),
 													{Label: tr.TabColor, Items: []desktop.MenuItem{
 														colorItem("", tr.ColorNone),
 														{Separator: true},
@@ -201,23 +214,12 @@ func (v View) Render(cx *core.Scope) core.Node {
 														colorItem("cyan", "Cyan"),
 													}},
 													{Separator: true},
-													{Label: tr.BroadcastInput, Checked: bcast, OnSelect: func() {
-														if sess, _ := findWindow(winID); sess != nil {
-															store.SelectWindow(sess.SessionID, winID)
-														}
-														store.Dispatch("pane.broadcast.toggle", nil)
-													}},
-													{Label: tr.Mute, Checked: muted, OnSelect: func() {
-														store.Dispatch("client.tab.mute", map[string]any{"window_id": winID})
-													}},
-													{Label: tr.MarkUnread, Checked: unread, OnSelect: func() {
-														store.Dispatch("client.tab.unread", map[string]any{"window_id": winID})
-													}},
+													broadcast,
+													menu.Checked(menu.Item(store, tr.Mute, "", "client.tab.mute", map[string]any{"window_id": winID}), muted),
+													menu.Checked(menu.Item(store, tr.MarkUnread, "", "client.tab.unread", map[string]any{"window_id": winID}), unread),
 													{Separator: true},
-													{Label: tr.Close, OnSelect: func() {
-														store.Dispatch("client.tab.close", map[string]any{"window_id": winID})
-													}},
-												}, ev.PagePosition, nil)
+													menu.Item(store, tr.Close, "", "client.tab.close", map[string]any{"window_id": winID}),
+												}), ev.PagePosition, nil)
 											},
 											OnMouseEnter: func(core.MouseEvent) {
 												hoveredWinID.Set(winID)
@@ -308,7 +310,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 													Then: func(cx *core.Scope) core.Node {
 														if renameBuf.Get() == "" {
 															if _, w := findWindow(winID); w != nil {
-																renameBuf.Set(w.Label)
+																renameBuf.Set(store.WindowTitle(w))
 															}
 														}
 														cx.OnKeyWith("escape", core.KeyOptions{When: core.KeyAlways}, func() {
@@ -345,8 +347,9 @@ func (v View) Render(cx *core.Scope) core.Node {
 														return core.Text{
 															ContentFunc: func() string {
 																store.Rev.Get()
+																store.StatusRev.Get()
 																if _, w := findWindow(winID); w != nil {
-																	return w.Label
+																	return store.WindowTitle(w)
 																}
 																return ""
 															},
@@ -397,7 +400,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 										}
 									}),
 									// New Tab "+" button inline after tabs
-									core.View{
+									menu.Only(store, "client.tab.new", core.View{
 										TestID:  "toolbar-new-tab",
 										Label:   store.Strings().NewTab,
 										Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff},
@@ -422,7 +425,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 										Children: []core.Node{
 											ui.Icon(lucide.Plus, 13.5, func() core.Color { return store.Palette().TextMuted }),
 										},
-									},
+									}),
 								},
 							},
 						},
@@ -433,20 +436,20 @@ func (v View) Render(cx *core.Scope) core.Node {
 						Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff},
 						Style:   core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 2, FlexShrink: core.NoShrink},
 						Children: []core.Node{
-							toolBtn(store, lucide.Columns2, store.Strings().SplitRight, "toolbar-split-right", nil, func() {
+							toolBtn(store, "pane.split", lucide.Columns2, store.Strings().SplitRight, "toolbar-split-right", nil, func() {
 								store.Dispatch("pane.split", map[string]any{"direction": "right"})
 							}),
-							toolBtn(store, lucide.Smartphone, store.Strings().PairDevice, "tabbar-pair", func() bool {
+							toolBtn(store, "client.pair_device", lucide.Smartphone, store.Strings().PairDevice, "tabbar-pair", func() bool {
 								return store.PairModalOpen.Get()
 							}, func() {
 								store.Dispatch("client.pair_device", nil)
 							}),
-							toolBtn(store, lucide.Search, store.Strings().CommandPalette, "toolbar-palette", func() bool {
+							toolBtn(store, "client.palette.toggle", lucide.Search, store.Strings().CommandPalette, "toolbar-palette", func() bool {
 								return store.PaletteOpen.Get()
 							}, func() {
 								store.Dispatch("client.palette.toggle", nil)
 							}),
-							toolBtn(store, lucide.PanelRight, store.Strings().Inspector, "toolbar-inspector", func() bool {
+							toolBtn(store, "client.inspector.toggle", lucide.PanelRight, store.Strings().Inspector, "toolbar-inspector", func() bool {
 								return store.InspectorOpen.Get()
 							}, func() {
 								store.Dispatch("client.inspector.toggle", nil)
@@ -501,7 +504,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 								core.View{
 									Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween},
 									Children: []core.Node{
-										core.Text{Content: w.Label, Style: core.Style{FontSize: 11.5, FontWeight: ui.Semibold, Color: p.Text}},
+										core.Text{Content: store.WindowTitle(w), Style: core.Style{FontSize: 11.5, FontWeight: ui.Semibold, Color: p.Text}},
 										core.Text{Content: fmt.Sprintf("%d panes", len(order)), Style: core.Style{FontSize: 10, Color: p.TextFaint, FontVariant: core.FontTabularNums}},
 									},
 								},
@@ -600,8 +603,8 @@ func renderMiniTree(store *state.Store, n *layout.Node, focusedID string, p them
 	}
 }
 
-func toolBtn(store *state.Store, icon func() *core.SVG, label, testID string, active func() bool, onPress func()) core.Node {
-	return core.View{
+func toolBtn(store *state.Store, action string, icon func() *core.SVG, label, testID string, active func() bool, onPress func()) core.Node {
+	return menu.Only(store, action, core.View{
 		TestID:  testID,
 		Label:   label,
 		Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff},
@@ -640,5 +643,5 @@ func toolBtn(store *state.Store, icon func() *core.SVG, label, testID string, ac
 				return p.TextFaint
 			}),
 		},
-	}
+	})
 }

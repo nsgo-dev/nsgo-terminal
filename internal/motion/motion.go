@@ -3,8 +3,8 @@ package motion
 import (
 	"time"
 
-	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo-terminal/internal/theme"
+	"github.com/nsgo-dev/nsgo/core"
 )
 
 // Standard Apple-grade easing curves and reusable native transitions.

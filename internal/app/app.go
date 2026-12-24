@@ -3,12 +3,9 @@ package app
 import (
 	"time"
 
-	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/desktop"
-	"github.com/nsgo-dev/nsgo/icons/lucide"
-	"github.com/nsgo-dev/nsgo/ui"
 	"github.com/nsgo-dev/nsgo-terminal/internal/inspector"
 	"github.com/nsgo-dev/nsgo-terminal/internal/keyengine"
+	"github.com/nsgo-dev/nsgo-terminal/internal/menu"
 	"github.com/nsgo-dev/nsgo-terminal/internal/mobileui"
 	"github.com/nsgo-dev/nsgo-terminal/internal/motion"
 	"github.com/nsgo-dev/nsgo-terminal/internal/pairing"
@@ -19,7 +16,12 @@ import (
 	"github.com/nsgo-dev/nsgo-terminal/internal/snippets"
 	"github.com/nsgo-dev/nsgo-terminal/internal/state"
 	"github.com/nsgo-dev/nsgo-terminal/internal/statusbar"
+	"github.com/nsgo-dev/nsgo-terminal/internal/toast"
 	"github.com/nsgo-dev/nsgo-terminal/internal/workspace"
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
+	"github.com/nsgo-dev/nsgo/icons/lucide"
+	"github.com/nsgo-dev/nsgo/ui"
 )
 
 const sidebarSlideDuration = 240 * time.Millisecond
@@ -29,17 +31,18 @@ const sidebarSlideDuration = 240 * time.Millisecond
 func NewRoot(opts state.Options, onStore func(*state.Store)) func(cx *core.Scope) core.Node {
 	return func(cx *core.Scope) core.Node {
 		winOpts := opts
+		var store *state.Store
 		if winOpts.OnNewWindow == nil {
 			winOpts.OnNewWindow = func() {
 				desktop.OpenWindow(cx, desktop.WindowOptions{
-					Title:  "Weft",
+					Title:  store.AppName(),
 					Width:  1280,
 					Height: 800,
 				}, NewRoot(opts, nil))
 			}
 		}
 
-		store := state.NewStore(cx, winOpts)
+		store = state.NewStore(cx, winOpts)
 		if onStore != nil {
 			onStore(store)
 		}
@@ -71,12 +74,14 @@ func NewRoot(opts state.Options, onStore func(*state.Store)) func(cx *core.Scope
 
 		// Sync initial appearance, native macOS vibrancy material, hidden titlebar, menu bar, and Dock menu.
 		if desktop.IsAvailable(cx) {
-			desktop.SetTitle(cx, "Weft")
+			desktop.SetTitle(cx, store.AppName())
 			desktop.SetTitleBar(cx, desktop.TitleBarHidden, 44)
 			desktop.SetWindowMaterial(cx, desktop.WindowMaterialSidebar)
 			installMenuBar(cx, store)
 			installDockMenu(cx, store)
-			installQuickTerminalAndTray(cx, store)
+			if store.Allowed("client.quick_terminal.toggle") {
+				installQuickTerminalAndTray(cx, store)
+			}
 		}
 
 		// Gently poll Git branch + listening ports in background on desktop (never in DemoMode).
@@ -103,9 +108,9 @@ func NewRoot(opts state.Options, onStore func(*state.Store)) func(cx *core.Scope
 			if !desktop.IsAvailable(cx) {
 				return
 			}
-			title := "Weft"
+			title := store.AppName()
 			if sess := store.ActiveSession(); sess != nil {
-				title = "Weft — " + sess.Label
+				title += " — " + sess.Label
 				if w := store.ActiveWindow(); w != nil {
 					title += " · " + w.Label
 				}
@@ -488,53 +493,7 @@ func NewRoot(opts state.Options, onStore func(*state.Store)) func(cx *core.Scope
 					},
 				},
 
-				// Animated frosted-glass Toast banner
-				core.Presence{
-					When: func() bool { return store.ToastMessage.Get() != "" },
-					Then: func(cx *core.Scope) core.Node {
-						toastMotion := core.NewMotion(cx, &motion.ToastEnter)
-						toastMotion.Exit(motion.ToastExit)
-						return core.View{
-							TestID: "weft-toast",
-							StyleFunc: func() core.Style {
-								p := store.Palette()
-								return core.Style{
-									Position:        core.Absolute,
-									Bottom:          core.Pt(18),
-									Right:           core.Pt(18),
-									ZIndex:          95,
-									PointerEvents:   core.PointerEventsNone,
-									Direction:       core.Row,
-									AlignItems:      core.AlignCenter,
-									Gap:             8,
-									Padding:         core.Symmetric(8, 14),
-									CornerRadius:    12,
-									BorderCurve:     core.BorderCurveContinuous,
-									Background:      p.GlassBG,
-									BackdropFilters: []core.Filter{core.Blur(22)},
-									GlassEffect:     core.GlassRegular,
-									BorderWidth:     1,
-									BorderColor:     p.Border,
-									Shadows:         motion.CardShadows(p.Dark),
-									Animated:        toastMotion.Style(),
-								}
-							},
-							Children: []core.Node{
-								core.View{
-									StyleFunc: func() core.Style {
-										return core.Style{
-											Width:        core.Pt(6),
-											Height:       core.Pt(6),
-											CornerRadius: 3,
-											Background:   store.Palette().Accent,
-										}
-									},
-								},
-								ui.Textf(store.ToastMessage.Get, 12, ui.Medium, func() core.Color { return store.Palette().Text }),
-							},
-						}
-					},
-				},
+				toast.View{Store: store},
 			},
 		}
 	}
@@ -545,92 +504,92 @@ func installMenuBar(cx *core.Scope, store *state.Store) {
 	desktop.SetApplicationMenu(cx, []desktop.MenuItem{
 		{
 			Label: tr.AppName,
-			Items: []desktop.MenuItem{
+			Items: menu.Tidy([]desktop.MenuItem{
 				{Role: desktop.MenuAbout},
 				{Separator: true},
-				{Label: tr.Settings, Shortcut: "mod+,", OnSelect: func() { store.Dispatch("client.settings", nil) }},
-				{Label: tr.PairMobileDevice + "…", OnSelect: func() { store.Dispatch("client.pair_device", nil) }},
-				{Label: tr.ReloadConfig, OnSelect: func() { store.Dispatch("client.config.reload", nil) }},
+				menu.Item(store, tr.Settings, "mod+,", "client.settings", nil),
+				menu.Item(store, tr.PairMobileDevice+"…", "", "client.pair_device", nil),
+				menu.Item(store, tr.ReloadConfig, "", "client.config.reload", nil),
 				{Separator: true},
 				{Role: desktop.MenuHide},
 				{Role: desktop.MenuHideOthers},
 				{Role: desktop.MenuShowAll},
 				{Separator: true},
 				{Label: tr.MenuQuit, Role: desktop.MenuQuit},
-			},
+			}),
 		},
 		{
 			Label: tr.MenuFile,
-			Items: []desktop.MenuItem{
-				{Label: tr.NewSession, OnSelect: func() { store.Dispatch("session.new", nil) }},
-				{Label: tr.NewTab, Shortcut: "mod+t", OnSelect: func() { store.Dispatch("client.tab.new", nil) }},
-				{Label: tr.Rename, Shortcut: "mod+r", OnSelect: func() { store.Dispatch("client.tab.rename", nil) }},
-				{Label: tr.MenuNewWindow, Shortcut: "mod+n", OnSelect: func() { store.Dispatch("client.window.new", nil) }},
+			Items: menu.Tidy([]desktop.MenuItem{
+				menu.Item(store, tr.NewSession, "", "session.new", nil),
+				menu.Item(store, tr.NewTab, "mod+t", "client.tab.new", nil),
+				menu.Item(store, tr.Rename, "mod+r", "client.tab.rename", nil),
+				menu.Item(store, tr.MenuNewWindow, "mod+n", "client.window.new", nil),
 				{Separator: true},
-				{Label: tr.MenuUndoClose, Shortcut: "shift+mod+t", OnSelect: func() { store.Dispatch("session.undo_close", nil) }},
-				{Label: tr.Close, Shortcut: "mod+w", OnSelect: func() { store.Dispatch("pane.close", nil) }},
-			},
+				menu.Item(store, tr.MenuUndoClose, "shift+mod+t", "session.undo_close", nil),
+				menu.Item(store, tr.Close, "mod+w", "pane.close", nil),
+			}),
 		},
 		{
 			Label: tr.MenuEdit,
-			Items: []desktop.MenuItem{
+			Items: menu.Tidy([]desktop.MenuItem{
 				{Label: tr.MenuCopy, Role: desktop.MenuCopy, OnSelect: func() { store.Dispatch("pane.copy", nil) }},
 				{Label: tr.MenuPaste, Role: desktop.MenuPaste, OnSelect: func() { store.Dispatch("pane.paste", nil) }},
 				{Label: tr.MenuSelectAll, Role: desktop.MenuSelectAll, OnSelect: func() { store.Dispatch("pane.select_all", nil) }},
 				{Separator: true},
-				{Label: tr.MenuFind, Shortcut: "mod+f", OnSelect: func() { store.Dispatch("client.find.open", nil) }},
-				{Label: tr.CopyMode, OnSelect: func() { store.Dispatch("pane.copy_mode.enter", nil) }},
+				menu.Item(store, tr.MenuFind, "mod+f", "client.find.open", nil),
+				menu.Item(store, tr.CopyMode, "", "pane.copy_mode.enter", nil),
 				{Separator: true},
-				{Label: tr.MenuClear, OnSelect: func() { store.Dispatch("weft.terminal.clear", nil) }},
-				{Label: tr.MenuReset, OnSelect: func() { store.Dispatch("weft.terminal.reset", nil) }},
-			},
+				menu.Item(store, tr.MenuClear, "", "weft.terminal.clear", nil),
+				menu.Item(store, tr.MenuReset, "", "weft.terminal.reset", nil),
+			}),
 		},
 		{
 			Label: tr.MenuView,
-			Items: []desktop.MenuItem{
-				{Label: tr.CommandPalette, Shortcut: "shift+mod+p", OnSelect: func() { store.Dispatch("client.palette.toggle", nil) }},
-				{Label: tr.Snippets, Shortcut: "shift+mod+s", OnSelect: func() { store.Dispatch("client.snippets.toggle", nil) }},
-				{Label: tr.QuickSelect, Shortcut: "shift+mod+o", OnSelect: func() { store.Dispatch("client.quick_select.toggle", nil) }},
-				{Label: tr.Inspector, Shortcut: "alt+mod+i", OnSelect: func() { store.Dispatch("client.inspector.toggle", nil) }},
+			Items: menu.Tidy([]desktop.MenuItem{
+				menu.Item(store, tr.CommandPalette, "shift+mod+p", "client.palette.toggle", nil),
+				menu.Item(store, tr.Snippets, "shift+mod+s", "client.snippets.toggle", nil),
+				menu.Item(store, tr.QuickSelect, "shift+mod+o", "client.quick_select.toggle", nil),
+				menu.Item(store, tr.Inspector, "alt+mod+i", "client.inspector.toggle", nil),
 				{Separator: true},
-				{Label: tr.ToggleSidebar, Shortcut: "mod+b", OnSelect: func() { store.Dispatch("client.sidebar.toggle", nil) }},
-				{Label: tr.ShowStatusBar, OnSelect: func() { store.Dispatch("client.statusbar.toggle", nil) }},
-				{Label: tr.MenuToggleTheme, OnSelect: func() { store.Dispatch("client.appearance.switch_mode", nil) }},
+				menu.Item(store, tr.ToggleSidebar, "mod+b", "client.sidebar.toggle", nil),
+				menu.Item(store, tr.ShowStatusBar, "", "client.statusbar.toggle", nil),
+				menu.Item(store, tr.MenuToggleTheme, "", "client.appearance.switch_mode", nil),
 				{Separator: true},
-				{Label: tr.MenuFontInc, Shortcut: "mod+=", OnSelect: func() { store.Dispatch("client.font.increase", nil) }},
-				{Label: tr.MenuFontDec, Shortcut: "mod+-", OnSelect: func() { store.Dispatch("client.font.decrease", nil) }},
-				{Label: tr.MenuFontReset, Shortcut: "mod+0", OnSelect: func() { store.Dispatch("client.font.reset", nil) }},
+				menu.Item(store, tr.MenuFontInc, "mod+=", "client.font.increase", nil),
+				menu.Item(store, tr.MenuFontDec, "mod+-", "client.font.decrease", nil),
+				menu.Item(store, tr.MenuFontReset, "mod+0", "client.font.reset", nil),
 				{Separator: true},
-				{Label: tr.MenuPrevPrompt, OnSelect: func() { store.Dispatch("client.prompt.previous", nil) }},
-				{Label: tr.MenuNextPrompt, OnSelect: func() { store.Dispatch("client.prompt.next", nil) }},
-			},
+				menu.Item(store, tr.MenuPrevPrompt, "", "client.prompt.previous", nil),
+				menu.Item(store, tr.MenuNextPrompt, "", "client.prompt.next", nil),
+			}),
 		},
 		{
 			Label: tr.MenuPane,
-			Items: []desktop.MenuItem{
-				{Label: tr.SplitRight, Shortcut: "mod+d", OnSelect: func() { store.Dispatch("pane.split", map[string]any{"direction": "right"}) }},
-				{Label: tr.SplitDown, Shortcut: "shift+mod+d", OnSelect: func() { store.Dispatch("pane.split", map[string]any{"direction": "down"}) }},
-				{Label: tr.SwapNextPane, OnSelect: func() { store.Dispatch("pane.swap_next", nil) }},
-				{Label: tr.BalanceSplits, OnSelect: func() { store.Dispatch("pane.balance", nil) }},
+			Items: menu.Tidy(append([]desktop.MenuItem{
+				menu.Item(store, tr.SplitRight, "mod+d", "pane.split", map[string]any{"direction": "right"}),
+				menu.Item(store, tr.SplitDown, "shift+mod+d", "pane.split", map[string]any{"direction": "down"}),
+				menu.Item(store, tr.SwapNextPane, "", "pane.swap_next", nil),
+				menu.Item(store, tr.BalanceSplits, "", "pane.balance", nil),
 				{
 					Label: tr.LayoutPresets,
 					Items: []desktop.MenuItem{
-						{Label: tr.LayoutTwoCols, OnSelect: func() { store.Dispatch("layout.preset", map[string]any{"preset": "2-columns"}) }},
-						{Label: tr.LayoutMainStack, OnSelect: func() { store.Dispatch("layout.preset", map[string]any{"preset": "main-stack"}) }},
-						{Label: tr.LayoutGrid2x2, OnSelect: func() { store.Dispatch("layout.preset", map[string]any{"preset": "2x2-grid"}) }},
-						{Label: tr.LayoutThreeCols, OnSelect: func() { store.Dispatch("layout.preset", map[string]any{"preset": "3-columns"}) }},
+						menu.Item(store, tr.LayoutTwoCols, "", "layout.preset", map[string]any{"preset": "2-columns"}),
+						menu.Item(store, tr.LayoutMainStack, "", "layout.preset", map[string]any{"preset": "main-stack"}),
+						menu.Item(store, tr.LayoutGrid2x2, "", "layout.preset", map[string]any{"preset": "2x2-grid"}),
+						menu.Item(store, tr.LayoutThreeCols, "", "layout.preset", map[string]any{"preset": "3-columns"}),
 					},
 				},
 				{Separator: true},
-				{Label: tr.BroadcastInput, Shortcut: "alt+shift+mod+i", OnSelect: func() { store.Dispatch("pane.broadcast.toggle", nil) }},
-				{Label: tr.ReadOnlyLock, OnSelect: func() { store.Dispatch("pane.readonly.toggle", nil) }},
-				{Label: tr.CopyScrollback, OnSelect: func() { store.Dispatch("pane.scrollback.copy", nil) }},
-				{Label: tr.ExportTranscript, OnSelect: func() { store.Dispatch("pane.scrollback.export", nil) }},
+				menu.Item(store, tr.BroadcastInput, "alt+shift+mod+i", "pane.broadcast.toggle", nil),
+				menu.Item(store, tr.ReadOnlyLock, "", "pane.readonly.toggle", nil),
+				menu.Item(store, tr.CopyScrollback, "", "pane.scrollback.copy", nil),
+				menu.Item(store, tr.ExportTranscript, "", "pane.scrollback.export", nil),
 				{Separator: true},
-				{Label: tr.ZoomPane, Shortcut: "shift+mod+z", OnSelect: func() { store.Dispatch("pane.zoom", nil) }},
-				{Label: tr.FloatPane, OnSelect: func() { store.Dispatch("pane.float", nil) }},
-				{Label: tr.NewFloatingPane, OnSelect: func() { store.Dispatch("pane.new_floating", nil) }},
-			},
+				menu.Item(store, tr.ZoomPane, "shift+mod+z", "pane.zoom", nil),
+				menu.Item(store, tr.FloatPane, "", "pane.float", nil),
+				menu.Item(store, tr.NewFloatingPane, "", "pane.new_floating", nil),
+			}, menu.Commands(store, "")...)),
 		},
 		{
 			Label: tr.MenuWindow,
@@ -650,9 +609,9 @@ func installMenuBar(cx *core.Scope, store *state.Store) {
 
 func installDockMenu(cx *core.Scope, store *state.Store) {
 	tr := store.Strings()
-	desktop.SetDockMenu(cx, []desktop.MenuItem{
-		{Label: tr.MenuNewWindow, OnSelect: func() { store.Dispatch("client.window.new", nil) }},
-		{Label: tr.NewTab, OnSelect: func() { store.Dispatch("client.tab.new", nil) }},
-		{Label: tr.PairMobileDevice + "…", OnSelect: func() { store.Dispatch("client.pair_device", nil) }},
-	})
+	desktop.SetDockMenu(cx, menu.Tidy([]desktop.MenuItem{
+		menu.Item(store, tr.MenuNewWindow, "", "client.window.new", nil),
+		menu.Item(store, tr.NewTab, "", "client.tab.new", nil),
+		menu.Item(store, tr.PairMobileDevice+"…", "", "client.pair_device", nil),
+	}))
 }

@@ -1,6 +1,6 @@
 //go:build js
 
-package main
+package launch
 
 import (
 	"net/url"
@@ -9,7 +9,8 @@ import (
 	"github.com/nsgo-dev/nsgo-terminal/internal/state"
 )
 
-func launchOptions() state.Options {
+// Options reads the query of the page: ?server=wss://…&token=…
+func (a App) Options([]string) state.Options {
 	var addr, token string
 	if loc := js.Global().Get("location"); !loc.IsUndefined() && !loc.IsNull() {
 		search := loc.Get("search").String()
@@ -23,3 +24,6 @@ func launchOptions() state.Options {
 		ServerToken: token,
 	}
 }
+
+// RunServer reports false: no server runs here.
+func (a App) RunServer([]string) (int, bool) { return 0, false }

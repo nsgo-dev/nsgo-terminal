@@ -4,14 +4,14 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/desktop"
-	"github.com/nsgo-dev/nsgo/icons/lucide"
-	"github.com/nsgo-dev/nsgo/ui"
 	"github.com/nsgo-dev/nsgo-terminal/internal/motion"
 	"github.com/nsgo-dev/nsgo-terminal/internal/state"
 	"github.com/nsgo-dev/nsgo-terminal/internal/theme"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
+	"github.com/nsgo-dev/nsgo/icons/lucide"
+	"github.com/nsgo-dev/nsgo/ui"
 )
 
 // View renders the Ghostty-inspired Terminal Inspector slide-in right drawer
@@ -266,6 +266,10 @@ func (v View) Render(cx *core.Scope) core.Node {
 											TestID: fmt.Sprintf("inspector-port-%d", portNum),
 											OnPress: func(core.PressEvent) {
 												title, targetURL := store.PortBrowserTarget(portNum)
+												if !store.Allowed("client.browser.open") {
+													cx.OpenURL(targetURL, nil)
+													return
+												}
 												store.OpenSpecialPane("browser", title, targetURL, "")
 											},
 											Style: core.Style{

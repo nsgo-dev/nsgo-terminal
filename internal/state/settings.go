@@ -1,9 +1,10 @@
 package state
 
 import (
-	"github.com/nsgo-dev/nsgo/base/terminal"
 	"github.com/nsgo-dev/nsgo-terminal/internal/i18n"
+	"github.com/nsgo-dev/nsgo-terminal/internal/theme"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/config"
+	"github.com/nsgo-dev/nsgo/base/terminal"
 )
 
 // Settings holds the complete Weft Terminal configuration model.
@@ -58,6 +59,22 @@ type Settings struct {
 	ConfigGeneration uint64
 	ConfigHash       string
 	KeyBindings      []config.Binding
+
+	// Themes a host app supplies, which win over the named ones.
+	CustomLight *terminal.Theme
+	CustomDark  *terminal.Theme
+}
+
+// TerminalTheme returns the terminal colors for dark or light mode.
+func (s Settings) TerminalTheme(dark bool) *terminal.Theme {
+	custom, name := s.CustomLight, s.LightTheme
+	if dark {
+		custom, name = s.CustomDark, s.DarkTheme
+	}
+	if custom != nil {
+		return custom
+	}
+	return theme.ResolveTerminalTheme(name, dark)
 }
 
 // DefaultSettings returns Weft's default settings.

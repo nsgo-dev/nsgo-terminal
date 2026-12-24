@@ -33,12 +33,7 @@ func runCLI(t *testing.T, ctx context.Context, envMap map[string]string, args ..
 			}
 			return os.Getenv(k)
 		},
-		ServerHooks: cli.ServerHooks{
-			RunForeground: runForeground,
-			StartDaemon:   startDaemon,
-			RunStdio:      runStdio,
-			LogsPath:      logsPath,
-		},
+		ServerHooks: newCLIApp().ServerHooks,
 	}
 	code := app.Run(ctx, args)
 	return code, stdout.String(), stderr.String()

@@ -5,13 +5,14 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/icons/lucide"
-	"github.com/nsgo-dev/nsgo/ui"
+	"github.com/nsgo-dev/nsgo-terminal/internal/menu"
 	"github.com/nsgo-dev/nsgo-terminal/internal/motion"
 	"github.com/nsgo-dev/nsgo-terminal/internal/state"
 	"github.com/nsgo-dev/nsgo-terminal/internal/theme"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/icons/lucide"
+	"github.com/nsgo-dev/nsgo/ui"
 )
 
 // View renders a whisper-thin 24px Ghostty/Zellij-inspired bottom status strip
@@ -174,15 +175,15 @@ func (v View) Render(cx *core.Scope) core.Node {
 										Style:   core.Style{FontSize: 10.5, FontFamily: ui.Mono, Color: p.TextFaint, FontVariant: core.FontTabularNums},
 									},
 									sep(p),
-									barAction(p, lucide.Crosshair, tr.QuickSelect, "statusbar-quickselect", store.QuickSelectOpen.Get(), func() {
+									menu.Only(store, "client.quick_select.toggle", barAction(p, lucide.Crosshair, tr.QuickSelect, "statusbar-quickselect", store.QuickSelectOpen.Get(), func() {
 										store.Dispatch("client.quick_select.toggle", nil)
-									}),
-									barAction(p, lucide.Bookmark, tr.Snippets, "statusbar-snippets", store.SnippetsOpen.Get(), func() {
+									})),
+									menu.Only(store, "client.snippets.toggle", barAction(p, lucide.Bookmark, tr.Snippets, "statusbar-snippets", store.SnippetsOpen.Get(), func() {
 										store.Dispatch("client.snippets.toggle", nil)
-									}),
-									barAction(p, lucide.PanelRight, tr.Inspector, "statusbar-inspector", store.InspectorOpen.Get(), func() {
+									})),
+									menu.Only(store, "client.inspector.toggle", barAction(p, lucide.PanelRight, tr.Inspector, "statusbar-inspector", store.InspectorOpen.Get(), func() {
 										store.Dispatch("client.inspector.toggle", nil)
-									}),
+									})),
 									core.View{
 										TestID: "statusbar-theme-toggle",
 										Label:  tr.MenuToggleTheme,

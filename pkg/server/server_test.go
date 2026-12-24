@@ -16,9 +16,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/nsgo/base/terminal"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/client"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
+	"github.com/nsgo-dev/nsgo/base/terminal"
 )
 
 func startTestServer(t *testing.T, opts Options) *Server {

@@ -7,9 +7,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nsgo-dev/nsgo/base/terminal"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/client"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
+	"github.com/nsgo-dev/nsgo/base/terminal"
 )
 
 // ClientBackend connects to a remote or daemon Weft server via pkg/client + MirrorConn.

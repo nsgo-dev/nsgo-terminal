@@ -9,12 +9,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/icons/lucide"
-	"github.com/nsgo-dev/nsgo/ui"
 	"github.com/nsgo-dev/nsgo-terminal/internal/motion"
 	"github.com/nsgo-dev/nsgo-terminal/internal/state"
 	"github.com/nsgo-dev/nsgo-terminal/internal/theme"
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/icons/lucide"
+	"github.com/nsgo-dev/nsgo/ui"
 )
 
 // renderSpecialPane renders built-in non-terminal split panes:
@@ -28,12 +28,41 @@ func (v View) renderSpecialPane(cx *core.Scope, blk *state.BlockState) core.Node
 	case "markdown", "file":
 		return v.renderDocumentPane(cx, blk)
 	default:
+		if kind, ok := v.Store.HostPane(blk.Flavor); ok {
+			return v.renderHostPane(cx, blk, kind)
+		}
 		return core.View{
 			Style: core.Style{FlexGrow: 1, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
 			Children: []core.Node{
 				ui.Text("Unsupported pane flavor: "+blk.Flavor, 12, ui.Regular, func() core.Color { return v.Store.Palette().TextMuted }),
 			},
 		}
+	}
+}
+
+// renderHostPane shows a pane of the host app under the header terminals have.
+func (v View) renderHostPane(cx *core.Scope, blk *state.BlockState, kind state.HostPane) core.Node {
+	store := v.Store
+	isFocused := func() bool {
+		store.Rev.Get()
+		w := store.ActiveWindow()
+		return w != nil && w.Layout != nil && w.Layout.FocusedBlockID == v.BlockID
+	}
+	return core.View{
+		TestID: "pane-" + v.BlockID,
+		OnPressDown: func(core.PressEvent) {
+			if !core.Untracked(cx, isFocused) {
+				store.FocusBlock(v.BlockID)
+			}
+		},
+		StyleFunc: func() core.Style { return specialPaneStyle(store, v.BlockID) },
+		Children: []core.Node{
+			core.Show{
+				When: func() bool { return !v.IsFloating && store.Settings.Get().PaneHeaders != "never" },
+				Then: func(cx *core.Scope) core.Node { return v.renderHeader(cx, blk, isFocused) },
+			},
+			kind.Render(cx, blk),
+		},
 	}
 }
 
