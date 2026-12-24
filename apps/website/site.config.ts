@@ -105,6 +105,10 @@ export default defineSite({
 				label: { en: 'Agents & Architecture', zh: 'Agent 与架构' },
 				items: ['docs/agents', 'docs/architecture'],
 			},
+			{
+				label: { en: 'Build with Weft', zh: '基于 Weft 构建' },
+				items: ['docs/embed'],
+			},
 		],
 	},
 	home: {

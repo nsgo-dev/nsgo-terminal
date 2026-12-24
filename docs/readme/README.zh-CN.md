@@ -30,6 +30,22 @@
 - Lua 5.1 配置，支持模态快捷键、工作区配方，以及导入 Ghostty、Kitty 或 Alacritty 配置。
 - 通过 TCP、WebSocket 或 SSH 连接远程服务端，支持文件复制与端口转发。
 
+## 构建自己的终端
+
+本仓库既是一个完整应用，也是一组 Go 包。只需一次调用，就能得到一个使用你自己名称的完整终端应用：
+
+```go
+package main
+
+import "github.com/nsgo-dev/nsgo-terminal/pkg/app"
+
+func main() {
+	app.Run(app.Options{Name: "Acme Terminal", ID: "acme-terminal"})
+}
+```
+
+要在现有 NSGo 应用中把终端与其他界面并排放置，请使用 `pkg/workspace`：标签页、嵌套分屏与浮动窗格，会话可以来自任意 `io.ReadWriteCloser`。[嵌入指南](../public/zh/embed.md)介绍了这两种方式，[examples](../../examples) 中各有一个可运行的示例。
+
 ## 安装
 
 从 [GitHub Releases](https://github.com/nsgo-dev/nsgo-terminal/releases/latest) 下载对应平台的应用。每个版本都附带以下产物及 SHA-256 校验文件：
@@ -89,7 +105,7 @@ make test-macos     # macOS 原生视觉验收测试
 make website        # 类型检查并构建官网
 ```
 
-在 `apps/terminal` 目录运行 `go tool nsgo dev` 即可从源码启动应用。用 `make build-macos`、`build-windows`、`build-linux`、`build-android`、`build-ios` 或 `build-web` 构建各平台安装包。
+在 `apps/terminal` 或某个示例的目录运行 `go tool nsgo dev`，即可从源码启动它。用 `make build-macos`、`build-windows`、`build-linux`、`build-android`、`build-ios` 或 `build-web` 构建各平台安装包。
 
 修改代码前请先阅读 [ARCHITECTURE.md](../../ARCHITECTURE.md)，项目规则见 [AGENTS.md](../../AGENTS.md)。
 

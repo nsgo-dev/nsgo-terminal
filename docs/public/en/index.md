@@ -53,3 +53,4 @@ Weft organizes your workspace into four primitives:
 - Customize live settings, chord keymaps, and themes in [Lua Configuration](config/).
 - Set up 8-agent live detection and hooks in [AI Agent Integration](agents/).
 - Explore the internal protocol and mirroring design in [Architecture & Mirroring](architecture/).
+- [Build your own terminal app](embed/) from the same Go packages.

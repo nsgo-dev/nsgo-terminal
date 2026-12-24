@@ -27,7 +27,12 @@ apps/terminal (NSGo GUI)          cmd/weft (CLI)
 | `pkg/server` | The daemon: PTYs, block creators, JSON-RPC methods, events, pairing and workspace snapshots |
 | `pkg/client` | Transports and `MirrorConn`, which feeds server frames into `base/terminal` |
 | `pkg/cli`, `cmd/weft` | The `weft` CLI and the headless server binary |
-| `apps/terminal` | NSGo app for desktop, mobile and Web; `internal/state` holds the store and backends |
+| `pkg/workspace` | Embeddable component: tabs, splits and floating panes over sessions the host app opens |
+| `pkg/app` | Ready-made terminal app with a name, features, commands and panes of the caller's |
+| `internal/state` | The UI's store, actions and backends, shared by both packages |
+| `internal/*` | Views, themes, strings and startup that hosts use only through `pkg/workspace` and `pkg/app` |
+| `apps/terminal` | Weft itself: the options it passes to `pkg/app`, its icons and its UI tests |
+| `examples` | One runnable app for each of the two packages |
 | `apps/website` | Project website (TanStack Start, Solid, Bun) |
 | `docs/public/{en,zh}` | User guides, mirrored in English and Chinese |
 
@@ -35,13 +40,18 @@ apps/terminal (NSGo GUI)          cmd/weft (CLI)
 
 - The server owns all terminal and layout state. Clients render mirror frames and send RPCs; they never own a PTY when connected to a server.
 - `pkg/layout`, `pkg/protocol` and `pkg/osc` stay free of I/O and platform code so every target, including WASM, can use them.
-- Everything compiles with `CGO_ENABLED=0` for macOS, Windows, Linux, Android arm64 and `js/wasm`. Platform code uses build tags, as in `apps/terminal/launch_*.go`.
+- Everything compiles with `CGO_ENABLED=0` for macOS, Windows, Linux, Android arm64 and `js/wasm`. Platform code uses build tags, as in `internal/launch`.
+- Weft gets no private entry into the UI: what it needs that another app could not have belongs in `app.Options`. `internal/state.Store` stays internal, because its fields follow Weft's screens.
+- An embedded workspace never writes to disk, starts a server, reads configuration or changes its app's window, menus or badge. Features are turned off by action name in one place, `Store.Allowed`.
+- A host's session belongs to the host. Closing its connection detaches, and only `workspace.Options.OnClose` tells the host that the user is done with it.
 - Lua configuration runs sandboxed. A GUI client refuses UI actions sent by other clients unless the user enables `allow_remote_control`.
 - Release signing secrets are used only in `.github/workflows/release.yml`; pull request CI builds unsigned.
 
 ## Core flows
 
-**Attach.** The desktop app connects to the local socket. When no server answers, it starts a detached `weft` daemon if the CLI is installed, and an in-process server otherwise, so quitting the app keeps sessions alive whenever possible. Mobile and Web clients connect over WebSocket with a per-device token issued by QR pairing. `--standalone` and `--demo` run local PTYs without a server.
+**Attach.** The desktop app connects to the local socket. When no server answers, it starts a detached `weft` daemon if the CLI is installed, and an in-process server otherwise (an app built with `pkg/app` detaches its own executable first), so quitting the app keeps sessions alive whenever possible. Mobile and Web clients connect over WebSocket with a per-device token issued by QR pairing. `--standalone` and `--demo` run local PTYs without a server.
+
+**Embedded sessions.** `base/terminal` ends a terminal for good when its connection fails, so `internal/hostconn` stands between the two: it opens the host's session again after a network error and passes on only a real end.
 
 **Terminal output.** The server feeds PTY output into a headless `base/terminal.Terminal`, scans it with `pkg/osc` and `pkg/agent` for status, and fans `Mirror` frames out to every attached client. Each client renders those frames through `MirrorConn`.
 

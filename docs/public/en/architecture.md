@@ -17,6 +17,7 @@ Weft is structured as a monorepo of composable Go packages with **zero cgo** acr
 | `pkg/server` | Persistent Weft daemon: PTY lifecycle, `base/terminal.Mirror` hub, block creators (`weft.terminal.shell`, `weft.fs`, `weft.tunnel.dial`, `weft.tunnel.listen`, `weft.onboarding`), pub/sub event bus, QR device pairing, port tunnels, file transfer, undo-close, and focus history |
 | `pkg/client` | Multi-transport client (Unix, TCP, WebSocket, OpenSSH stdio bridge) and `MirrorConn` adapter for `base/terminal.Options.Conn` |
 | `pkg/cli` & `cmd/weft` | Unified CLI and headless server binary |
+| `pkg/workspace` & `pkg/app` | Embeddable tabs, splits and floating panes, and the ready-made app around them |
 | `apps/terminal` | Native cross-platform NSGo GUI client (macOS, Linux, Windows, iOS, Android, Web/WASM) |
 
 ## Server-Client Terminal Mirroring
