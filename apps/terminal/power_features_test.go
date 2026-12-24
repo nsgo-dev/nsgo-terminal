@@ -22,6 +22,10 @@ func TestShellQuoteAndDroppedPaths(t *testing.T) {
 	if joined != `'/tmp/hello world.txt' /var/log/app.log` {
 		t.Fatalf("unexpected dropped paths: %q", joined)
 	}
+	joined = state.FormatDroppedPaths([]string{"file:///C:/work/a.txt", "file:///C:/My%20Work/a.txt", "file://nas/share/a.txt"})
+	if joined != `C:/work/a.txt 'C:/My Work/a.txt' //nas/share/a.txt` {
+		t.Fatalf("unexpected dropped Windows paths: %q", joined)
+	}
 }
 
 func TestQuickSelectExtractor(t *testing.T) {

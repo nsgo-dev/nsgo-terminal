@@ -193,6 +193,11 @@ func FormatDroppedPaths(uris []string) string {
 		if strings.HasPrefix(raw, "file://") {
 			if u, err := url.Parse(raw); err == nil && u.Path != "" {
 				path = u.Path
+				if len(path) >= 3 && path[0] == '/' && path[2] == ':' {
+					path = path[1:] // file:///C:/dir is C:/dir on Windows.
+				} else if u.Host != "" && u.Host != "localhost" {
+					path = "//" + u.Host + path // A share on another computer.
+				}
 			}
 		}
 		parts = append(parts, ShellQuotePath(path))
