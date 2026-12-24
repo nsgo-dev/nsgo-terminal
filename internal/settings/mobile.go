@@ -88,8 +88,8 @@ func (v View) renderMobile(cx *core.Scope, themeQuery *core.Signal[string]) core
 									Active:         motion.PressScale(),
 								},
 								Children: []core.Node{
-									ui.Icon(lucide.ChevronLeft, 22, func() core.Color { return store.Palette().Accent }),
-									ui.Textf(func() string {
+									theme.Icon(lucide.ChevronLeft, 22, func() core.Color { return store.Palette().Accent }),
+									theme.Textf(func() string {
 										if subpage.Get() != "" {
 											return store.Strings().Settings
 										}
@@ -98,7 +98,7 @@ func (v View) renderMobile(cx *core.Scope, themeQuery *core.Signal[string]) core
 								},
 							},
 							// Centered page title
-							ui.Textf(func() string {
+							theme.Textf(func() string {
 								if subpage.Get() == "themes" {
 									return store.Strings().CatThemes
 								}
@@ -123,7 +123,7 @@ func (v View) renderMobile(cx *core.Scope, themeQuery *core.Signal[string]) core
 									Active:         motion.PressScale(),
 								},
 								Children: []core.Node{
-									ui.Textf(func() string { return store.Strings().Close }, 15, ui.Semibold, func() core.Color { return store.Palette().Accent }),
+									theme.Textf(func() string { return store.Strings().Close }, 15, ui.Semibold, func() core.Color { return store.Palette().Accent }),
 								},
 							},
 						},
@@ -202,7 +202,7 @@ func (v View) renderMobileMain(cx *core.Scope, subpage *core.Signal[string]) cor
 						}
 					},
 					Children: []core.Node{
-						ui.Text(tr.CatThemes, 15, ui.Regular, func() core.Color { return store.Palette().Text }),
+						theme.Text(tr.CatThemes, 15, ui.Regular, func() core.Color { return store.Palette().Text }),
 						core.View{
 							Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 							Children: []core.Node{
@@ -219,8 +219,8 @@ func (v View) renderMobileMain(cx *core.Scope, subpage *core.Signal[string]) cor
 										}
 									},
 								},
-								ui.Textf(store.ActiveThemeName, 14, ui.Regular, func() core.Color { return store.Palette().TextMuted }),
-								ui.Icon(lucide.ChevronRight, 16, func() core.Color { return store.Palette().TextFaint }),
+								theme.Textf(store.ActiveThemeName, 14, ui.Regular, func() core.Color { return store.Palette().TextMuted }),
+								theme.Icon(lucide.ChevronRight, 16, func() core.Color { return store.Palette().TextFaint }),
 							},
 						},
 					},
@@ -315,7 +315,7 @@ func mobileGroup(store *state.Store, header string, rows []core.Node) core.Node 
 			core.View{
 				Style: core.Style{Padding: core.Edges{Left: 6}},
 				Children: []core.Node{
-					ui.Text(strings.ToUpper(header), 12, ui.Semibold, func() core.Color { return store.Palette().TextFaint }),
+					theme.Text(strings.ToUpper(header), 12, ui.Semibold, func() core.Color { return store.Palette().TextFaint }),
 				},
 			},
 			core.View{
@@ -351,7 +351,7 @@ func mobileStackedRow(store *state.Store, label string, control core.Node, divid
 			return s
 		},
 		Children: []core.Node{
-			ui.Text(label, 15, ui.Regular, func() core.Color { return store.Palette().Text }),
+			theme.Text(label, 15, ui.Regular, func() core.Color { return store.Palette().Text }),
 			control,
 		},
 	}
@@ -435,7 +435,7 @@ func mobileToggleRow(store *state.Store, cx *core.Scope, label, testID string, c
 			return s
 		},
 		Children: []core.Node{
-			ui.Text(label, 15, ui.Regular, func() core.Color { return store.Palette().Text }),
+			theme.Text(label, 15, ui.Regular, func() core.Color { return store.Palette().Text }),
 			ui.Switch{
 				TestID:  testID,
 				Label:   label,
@@ -474,7 +474,7 @@ func mobileStepperRow(store *state.Store, cx *core.Scope, label string, value fu
 				}
 			},
 			Children: []core.Node{
-				ui.Text(sym, 18, ui.Semibold, func() core.Color { return store.Palette().Text }),
+				theme.Text(sym, 18, ui.Semibold, func() core.Color { return store.Palette().Text }),
 			},
 		}
 	}
@@ -496,7 +496,7 @@ func mobileStepperRow(store *state.Store, cx *core.Scope, label string, value fu
 			return s
 		},
 		Children: []core.Node{
-			ui.Text(label, 15, ui.Regular, func() core.Color { return store.Palette().Text }),
+			theme.Text(label, 15, ui.Regular, func() core.Color { return store.Palette().Text }),
 			core.View{
 				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10},
 				Children: []core.Node{

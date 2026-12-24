@@ -134,8 +134,8 @@ func (v View) Render(cx *core.Scope) core.Node {
 							core.View{
 								Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 								Children: []core.Node{
-									ui.Icon(lucide.Settings, 15, func() core.Color { return store.Palette().Accent }),
-									ui.Textf(func() string { return store.Strings().Settings }, 14, ui.Semibold, func() core.Color { return store.Palette().Text }),
+									theme.Icon(lucide.Settings, 15, func() core.Color { return store.Palette().Accent }),
+									theme.Textf(func() string { return store.Strings().Settings }, 14, ui.Semibold, func() core.Color { return store.Palette().Text }),
 								},
 							},
 							core.View{
@@ -155,7 +155,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 									}
 								},
 								Children: []core.Node{
-									ui.Icon(lucide.X, 14, func() core.Color { return store.Palette().TextMuted }),
+									theme.Icon(lucide.X, 14, func() core.Color { return store.Palette().TextMuted }),
 								},
 							},
 						},
@@ -271,14 +271,14 @@ func (v View) renderNav(cx *core.Scope, isCompact func() bool) core.Node {
 				}
 			},
 			Children: []core.Node{
-				ui.Icon(it.icon, 14, func() core.Color {
+				theme.Icon(it.icon, 14, func() core.Color {
 					p := store.Palette()
 					if store.SettingsCategory.Get() == it.cat {
 						return p.Accent
 					}
 					return p.TextMuted
 				}),
-				ui.Textf(it.label, 12, ui.Medium, func() core.Color {
+				theme.Textf(it.label, 12, ui.Medium, func() core.Color {
 					p := store.Palette()
 					if store.SettingsCategory.Get() == it.cat {
 						return p.Text
@@ -423,7 +423,7 @@ func (v View) renderInterface(cx *core.Scope) core.Node {
 					}
 				},
 				Children: []core.Node{
-					ui.Text("Import ~/.config/ghostty/config", 11.5, ui.Medium, func() core.Color { return store.Palette().Text }),
+					theme.Text("Import ~/.config/ghostty/config", 11.5, ui.Medium, func() core.Color { return store.Palette().Text }),
 				},
 			}),
 		},
@@ -452,7 +452,7 @@ func (v View) renderThemes(cx *core.Scope, query *core.Signal[string]) core.Node
 					}
 				},
 				Children: []core.Node{
-					ui.Icon(lucide.Search, 14, func() core.Color { return store.Palette().TextMuted }),
+					theme.Icon(lucide.Search, 14, func() core.Color { return store.Palette().TextMuted }),
 					core.Input{
 						TestID:      "settings-theme-search",
 						Placeholder: tr.ThemeSearch,
@@ -572,7 +572,7 @@ func (v View) renderThemes(cx *core.Scope, query *core.Signal[string]) core.Node
 												core.Show{
 													When: func() bool { return isActive },
 													Then: func(*core.Scope) core.Node {
-														return ui.Icon(lucide.Check, 12, ui.Fixed(p.Accent))
+														return theme.Icon(lucide.Check, 12, theme.Fixed(p.Accent))
 													},
 												},
 											},
@@ -876,7 +876,7 @@ func (v View) renderHosts(cx *core.Scope, nameSig, addrSig, tokenSig *core.Signa
 							OnPress: func() { store.ConnectHost(h.HostID) },
 						})
 					} else {
-						actions = append(actions, ui.Text(tr.Connected, 11, ui.Semibold, ui.Fixed(p.StatusDone)))
+						actions = append(actions, theme.Text(tr.Connected, 11, ui.Semibold, theme.Fixed(p.StatusDone)))
 					}
 					if h.HostID != "local" {
 						actions = append(actions, ui.Button{
@@ -942,7 +942,7 @@ func (v View) renderDevices(cx *core.Scope) core.Node {
 				core.View{
 					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 					Children: []core.Node{
-						ui.Icon(lucide.QrCode, 16, ui.Fixed(p.Accent)),
+						theme.Icon(lucide.QrCode, 16, theme.Fixed(p.Accent)),
 						core.Text{
 							Content: tr.PairedDevices,
 							Style:   core.Style{FontSize: 13, FontWeight: ui.Semibold, Color: p.Text},
@@ -999,7 +999,7 @@ func (v View) renderDevices(cx *core.Scope) core.Node {
 						core.View{
 							Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, FlexGrow: 1, MinWidth: core.Pt(0)},
 							Children: []core.Node{
-								ui.Icon(devIcon, 15, ui.Fixed(p.Accent)),
+								theme.Icon(devIcon, 15, theme.Fixed(p.Accent)),
 								core.View{
 									Style: core.Style{Gap: 1, FlexGrow: 1, MinWidth: core.Pt(0)},
 									Children: []core.Node{
@@ -1184,7 +1184,7 @@ func settingRow(store *state.Store, label string, control core.Node) core.Node {
 			}
 		},
 		Children: []core.Node{
-			ui.Text(label, 12, ui.Medium, func() core.Color { return store.Palette().Text }),
+			theme.Text(label, 12, ui.Medium, func() core.Color { return store.Palette().Text }),
 			control,
 		},
 	}
@@ -1220,7 +1220,7 @@ func stepperRow(store *state.Store, label string, value func() string, onDec, on
 				}
 			},
 			Children: []core.Node{
-				ui.Text(sym, 13, ui.Semibold, func() core.Color { return store.Palette().Text }),
+				theme.Text(sym, 13, ui.Semibold, func() core.Color { return store.Palette().Text }),
 			},
 		}
 	}

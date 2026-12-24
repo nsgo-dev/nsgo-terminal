@@ -64,8 +64,8 @@ func (v View) Render(cx *core.Scope) core.Node {
 					core.View{
 						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 						Children: []core.Node{
-							ui.Icon(lucide.PanelRight, 14, func() core.Color { return store.Palette().Accent }),
-							ui.Textf(func() string { return store.Strings().Inspector }, 13, ui.Semibold, func() core.Color { return store.Palette().Text }),
+							theme.Icon(lucide.PanelRight, 14, func() core.Color { return store.Palette().Accent }),
+							theme.Textf(func() string { return store.Strings().Inspector }, 13, ui.Semibold, func() core.Color { return store.Palette().Text }),
 						},
 					},
 					core.View{
@@ -88,7 +88,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 							}
 						},
 						Children: []core.Node{
-							ui.Icon(lucide.X, 13.5, func() core.Color { return store.Palette().TextMuted }),
+							theme.Icon(lucide.X, 13.5, func() core.Color { return store.Palette().TextMuted }),
 						},
 					},
 				},
@@ -188,7 +188,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 											MaxLines: 1,
 											Style:    core.Style{FontSize: 11, FontFamily: ui.Mono, Color: p.Text, FlexGrow: 1},
 										},
-										ui.Icon(lucide.Copy, 11, ui.Fixed(p.TextFaint)),
+										theme.Icon(lucide.Copy, 11, theme.Fixed(p.TextFaint)),
 									},
 								})
 							}
@@ -525,7 +525,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 								}
 							},
 							Children: []core.Node{
-								ui.Icon(lucide.Send, 11.5, func() core.Color { return store.Palette().OnAccent }),
+								theme.Icon(lucide.Send, 11.5, func() core.Color { return store.Palette().OnAccent }),
 							},
 						},
 					},
@@ -596,7 +596,7 @@ func inspectorBtn(p theme.ChromePalette, icon func() *core.SVG, label string, on
 			Active:         motion.PressScale(),
 		},
 		Children: []core.Node{
-			ui.Icon(icon, 12, ui.Fixed(p.Accent)),
+			theme.Icon(icon, 12, theme.Fixed(p.Accent)),
 			core.Text{Content: label, MaxLines: 1, Style: core.Style{FontSize: 11, FontWeight: ui.Medium, Color: p.Text}},
 		},
 	}
@@ -636,7 +636,7 @@ func toggleRow(p theme.ChromePalette, icon func() *core.SVG, label string, on bo
 			core.View{
 				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 7},
 				Children: []core.Node{
-					ui.Icon(icon, 13, ui.Fixed(dotCol)),
+					theme.Icon(icon, 13, theme.Fixed(dotCol)),
 					core.Text{Content: label, Style: core.Style{FontSize: 11.5, FontWeight: ui.Medium, Color: p.Text}},
 				},
 			},

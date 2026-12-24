@@ -393,7 +393,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 														}
 													},
 													Children: []core.Node{
-														ui.Icon(lucide.X, 11, func() core.Color { return store.Palette().TextMuted }),
+														theme.Icon(lucide.X, 11, func() core.Color { return store.Palette().TextMuted }),
 													},
 												},
 											},
@@ -423,7 +423,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 											}
 										},
 										Children: []core.Node{
-											ui.Icon(lucide.Plus, 13.5, func() core.Color { return store.Palette().TextMuted }),
+											theme.Icon(lucide.Plus, 13.5, func() core.Color { return store.Palette().TextMuted }),
 										},
 									}),
 								},
@@ -635,7 +635,7 @@ func toolBtn(store *state.Store, action string, icon func() *core.SVG, label, te
 			}
 		},
 		Children: []core.Node{
-			ui.Icon(icon, 13.5, func() core.Color {
+			theme.Icon(icon, 13.5, func() core.Color {
 				p := store.Palette()
 				if active != nil && active() {
 					return p.Text
