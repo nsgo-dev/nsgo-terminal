@@ -1244,8 +1244,8 @@ Subcommands:
   ls, list                 List sessions
   inspect [SESSION]        Show full session view
   rename [SESSION] LABEL   Rename a session
-  move [SESSION] INDEX     Move session to 0-based index
-  move [SESSION] --index N | --before SESSION | --after SESSION  Named indexes start at 1
+  move [SESSION] --index N | --before SESSION | --after SESSION
+                           Reorder a session. The first index is 1.
   kill SESSION...          Destroy one or more sessions
   undo-close               Undo the last closed block/window in the session
 `,
@@ -1256,9 +1256,8 @@ Subcommands:
   ls, list                 List windows in the session
   inspect [WINDOW]         Inspect a window
   focus [WINDOW]           Focus a window (--next / --prev supported)
-  move [WINDOW] INDEX      Move a tab to a zero-based position
   move [WINDOW] [--to SESSION [--focus]] [--index N | --before TAB | --after TAB]
-                           Named indexes start at 1. Legacy --to-session focuses the moved tab.
+                           Move a tab. The first index is 1.
   rename [WINDOW] LABEL    Rename a tab (default: caller's tab, then active tab)
   next, previous           Cycle through tabs
   close [WINDOW]           Close a window

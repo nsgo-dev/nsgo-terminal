@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 
 	"github.com/nsgo-dev/nsgo-terminal/pkg/client"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
@@ -66,8 +65,8 @@ func clientActions(ctx context.Context, c *client.Client, cl *protocol.ClientRec
 		return nil, err
 	}
 	var actions []protocol.ActionSpec
-	if err := json.Unmarshal(raw, &actions); err != nil || actions == nil {
-		return nil, fmt.Errorf("client %s does not report supported actions, update the Weft app", cl.ClientID)
+	if err := json.Unmarshal(raw, &actions); err != nil {
+		return nil, fmt.Errorf("read the actions of client %s: %w", cl.ClientID, err)
 	}
 	return actions, nil
 }
@@ -108,14 +107,6 @@ func (s *runState) performWindowAction(ctx context.Context, action string, args 
 	}
 	if cl.Info.Kind != "gui" {
 		return fmt.Errorf("client %s is not a GUI client", cl.ClientID)
-	}
-	// Older clients acknowledge unknown actions without performing them.
-	actions, err := clientActions(ctx, c, cl)
-	if err != nil {
-		return err
-	}
-	if !slices.ContainsFunc(actions, func(a protocol.ActionSpec) bool { return a.Name == action }) {
-		return fmt.Errorf("client %s does not support %q", cl.ClientID, action)
 	}
 	raw, err := c.ClientPerform(ctx, cl.ClientID, cl.SessionID, action, args)
 	if err != nil {

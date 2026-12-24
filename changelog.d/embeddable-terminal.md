@@ -6,3 +6,10 @@
 ### Changed
 
 - Breaking: Go packages are now imported from `github.com/nsgo-dev/nsgo-terminal/pkg/...`.
+- Breaking: Give `weft tab move` and `weft session move` a position with `--index`, `--before` or `--after`.
+
+### Removed
+
+- Breaking: Remove bare zero-based positions from `weft tab move` and `weft session move`.
+- Breaking: Remove `--to-session` from `weft tab move`; use `--to SESSION --focus`.
+- Breaking: Stop checking for Weft apps too old to report their window actions.

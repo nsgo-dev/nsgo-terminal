@@ -155,7 +155,7 @@ func (s *runState) cmdSessionRename(ctx context.Context, args []string) error {
 	return nil
 }
 
-// Named positions use one-based indexes. Legacy positional indexes remain zero-based.
+// movePosition is where a tab or session goes: a one-based index, or before or after another one.
 type movePosition struct {
 	kind, value string
 }
@@ -167,20 +167,16 @@ func (s *runState) parseMove(args []string, window bool) (target string, pos mov
 		flags = append(flags, flagDef{name: name, kind: flagString, onString: func(v string) { count++; pos = movePosition{name, v} }})
 	}
 	if window {
-		for _, name := range []string{"to", "to-session"} {
-			flags = append(flags, flagDef{name: name, kind: flagString, onString: func(v string) { destCount++; dest = v; focus = name == "to-session" || focus }})
-		}
-		flags = append(flags, flagDef{name: "focus", kind: flagBool, onBool: func(v bool) { focus = v }})
+		flags = append(flags,
+			flagDef{name: "to", kind: flagString, onString: func(v string) { destCount++; dest = v }},
+			flagDef{name: "focus", kind: flagBool, onBool: func(v bool) { focus = v }},
+		)
 	}
 	parsed, err := s.parseCommandFlags(args, flags)
 	if err != nil || s.global.Help {
 		return
 	}
 	values := parsed.positionals
-	if count == 0 && dest == "" && len(values) > 0 {
-		pos = movePosition{"legacy", values[len(values)-1]}
-		values = values[:len(values)-1]
-	}
 	switch {
 	case destCount > 1 || (destCount == 1 && dest == ""):
 		err = errUsage("specify exactly one destination session")
@@ -190,7 +186,7 @@ func (s *runState) parseMove(args []string, window bool) (target string, pos mov
 		err = errUsage("specify one position with --index N, --before TARGET or --after TARGET")
 	case len(values) > 1 || parsed.hasDashDash:
 		err = errUsage("move accepts at most one target")
-	case pos.kind == "legacy" || pos.kind == "index":
+	case pos.kind == "index":
 		_, err = pos.parseIndex()
 	}
 	if len(values) == 1 {
@@ -199,22 +195,20 @@ func (s *runState) parseMove(args []string, window bool) (target string, pos mov
 	return
 }
 
+// parseIndex returns the zero-based index the server expects.
 func (p movePosition) parseIndex() (int, error) {
 	n, err := strconv.Atoi(p.value)
-	if err != nil || n < 0 || (p.kind == "index" && n == 0) {
+	if err != nil || n < 1 {
 		return 0, errUsage("invalid index %q", p.value)
 	}
-	if p.kind == "index" {
-		n--
-	}
-	return n, nil
+	return n - 1, nil
 }
 
 func (p movePosition) index(ids []string, moving string, match func(string) (string, error)) (int, error) {
 	switch p.kind {
 	case "":
 		return len(ids), nil
-	case "legacy", "index":
+	case "index":
 		return p.parseIndex()
 	default:
 		anchor, err := match(p.value)
@@ -278,7 +272,7 @@ func (s *runState) cmdSessionMove(ctx context.Context, args []string) error {
 	if s.global.JSON {
 		return s.writeJSON(view)
 	}
-	fmt.Fprintf(s.stdout, "moved %s to index %d\n", shortID(sessID), index)
+	fmt.Fprintf(s.stdout, "moved %s to index %d\n", shortID(sessID), index+1)
 	return nil
 }
 
@@ -645,7 +639,7 @@ func (s *runState) cmdWindowMove(ctx context.Context, args []string) error {
 	if s.global.JSON {
 		return s.writeJSON(view)
 	}
-	fmt.Fprintf(s.stdout, "moved %s to index %d\n", shortID(win.WindowID), index)
+	fmt.Fprintf(s.stdout, "moved %s to index %d\n", shortID(win.WindowID), index+1)
 	return nil
 }
 
