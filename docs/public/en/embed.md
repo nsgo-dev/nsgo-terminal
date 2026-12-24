@@ -12,7 +12,7 @@ Everything you see in Weft is available as Go packages, and Weft itself is built
 | The server, client, protocol, layout or OSC parser alone | The other packages under `pkg/` |
 
 ```sh
-go get github.com/nsgo-dev/nsgo-terminal
+go get github.com/nsgo-dev/nsgo-terminal@main
 go get -tool github.com/nsgo-dev/nsgo/cmd/nsgo
 ```
 

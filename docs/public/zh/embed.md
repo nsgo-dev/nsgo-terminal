@@ -12,7 +12,7 @@ description: 以 Go 包的形式引入 Weft 的终端——既可以得到一个
 | 单独使用服务端、客户端、协议、布局或 OSC 解析器 | `pkg/` 下的其他包 |
 
 ```sh
-go get github.com/nsgo-dev/nsgo-terminal
+go get github.com/nsgo-dev/nsgo-terminal@main
 go get -tool github.com/nsgo-dev/nsgo/cmd/nsgo
 ```
 

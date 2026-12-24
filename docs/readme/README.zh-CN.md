@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  面向 macOS、Windows、Linux、iOS、Android 与 Web 的持久化服务端-客户端终端与复用器。
+  面向 macOS、Windows、Linux、iOS、Android 与 Web 的持久化服务端-客户端终端与复用器，同时也是一组 Go 包，可以用来构建你自己的终端应用。
   基于 <a href="https://github.com/nsgo-dev/nsgo">NSGo</a> 与 <code>libghostty-vt</code>，纯 Go 实现。
 </p>
 
@@ -29,22 +29,6 @@
 - 内置浏览器、Git Diff、Markdown 与文件查看窗格，与终端并排显示。
 - Lua 5.1 配置，支持模态快捷键、工作区配方，以及导入 Ghostty、Kitty 或 Alacritty 配置。
 - 通过 TCP、WebSocket 或 SSH 连接远程服务端，支持文件复制与端口转发。
-
-## 构建自己的终端
-
-本仓库既是一个完整应用，也是一组 Go 包。只需一次调用，就能得到一个使用你自己名称的完整终端应用：
-
-```go
-package main
-
-import "github.com/nsgo-dev/nsgo-terminal/pkg/app"
-
-func main() {
-	app.Run(app.Options{Name: "Acme Terminal", ID: "acme-terminal"})
-}
-```
-
-要在现有 NSGo 应用中把终端与其他界面并排放置，请使用 `pkg/workspace`：标签页、嵌套分屏与浮动窗格，会话可以来自任意 `io.ReadWriteCloser`。[嵌入指南](../public/zh/embed.md)介绍了这两种方式，[examples](../../examples) 中各有一个可运行的示例。
 
 ## 安装
 
@@ -93,6 +77,51 @@ curl -fsSL https://raw.githubusercontent.com/nsgo-dev/nsgo-terminal/main/scripts
 4. 用 `weft pair open` 配对手机，或用 `weft import ghostty --apply` 导入现有配置。
 
 运行 `weft help` 查看全部命令；配置、代理与移动端配对见[使用指南](../public/zh/index.md)。
+
+## 构建自己的终端应用
+
+Weft 就是用本仓库的 Go 包构建的，你的 NSGo 应用也可以直接引入：
+
+| 你想要 | 引入 |
+| --- | --- |
+| 使用自己名称的完整终端应用 | `pkg/app` |
+| 在自己的应用里放入带标签页和分屏的终端 | `pkg/workspace` |
+| 只用服务端、客户端、协议或布局 | `pkg/` 下的其他包 |
+
+```sh
+go get github.com/nsgo-dev/nsgo-terminal@main
+go get -tool github.com/nsgo-dev/nsgo/cmd/nsgo
+```
+
+只需一次调用，就能得到一个完整的终端应用。它有自己的配置、服务端和数据，与用户的 Weft 互不影响：
+
+```go
+package main
+
+import "github.com/nsgo-dev/nsgo-terminal/pkg/app"
+
+func main() {
+	app.Run(app.Options{Name: "Acme Terminal", ID: "acme-terminal"})
+}
+```
+
+通过 `app.Options` 可以添加命令和窗格、设置默认主题，以及关闭不需要的功能。
+
+要把终端和自己的界面并排放置，就加入一个工作区。它自带标签页、嵌套分屏、浮动窗格、查找和快捷键：
+
+```go
+func Root(cx *core.Scope) core.Node {
+	terminals := workspace.New(cx, workspace.Options{AutoFocus: true})
+	return core.View{
+		Style:    core.Style{Direction: core.Row, Width: core.Pct(100), Height: core.Pct(100)},
+		Children: []core.Node{sidebar(terminals), terminals.View()},
+	}
+}
+```
+
+窗格默认运行用户的 Shell。设置 `Options.Open` 后，可以改为连接任意 `io.ReadWriteCloser`，例如远程服务器上的会话，在手机和 Web 上同样可用。
+
+会话、布局保存和设置见[嵌入指南](../public/zh/embed.md)。在 [`examples/minimal`](../../examples/minimal) 或 [`examples/embedded`](../../examples/embedded) 目录里运行 `go tool nsgo dev`，可以分别体验这两种方式。
 
 ## 开发
 
