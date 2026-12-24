@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -791,6 +792,27 @@ func TestNewPanesStartWhereTheActiveOneIs(t *testing.T) {
 		if req.Dir != "/srv/app" || (id != "" && id != req.PaneID) {
 			t.Errorf("%d: returned %q and asked for %+v", i, id, req)
 		}
+	}
+}
+
+func TestPaneHeaderShowsTheGivenName(t *testing.T) {
+	d := newDaemon()
+	a, w := start(t, Options{Open: d.open, Disable: FeatureTabBar})
+	live(t, a, w, 1)
+	first, _ := w.Focused()
+	w.Split(Right, OpenOptions{})
+	live(t, a, w, 2)
+	d.say("s1", "\x1b]7;file:///srv/app\x07")
+	a.WaitUntil(wait, func() bool { return slices.Contains(a.Texts(), "app") })
+	w.RenamePane(first.ID, "API")
+	a.Settle()
+	if texts := a.Texts(); !slices.Contains(texts, "API") || slices.Contains(texts, "app") {
+		t.Fatalf("the headers after naming the pane: %q", texts)
+	}
+	w.RenamePane(first.ID, "")
+	a.Settle()
+	if texts := a.Texts(); slices.Contains(texts, "API") || !slices.Contains(texts, "app") {
+		t.Fatalf("the headers after giving the name back: %q", texts)
 	}
 }
 
