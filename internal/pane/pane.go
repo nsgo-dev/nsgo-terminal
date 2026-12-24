@@ -248,6 +248,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 							// Leave desktop secondary clicks to Weft's full native context menu.
 							rcAction = terminal.RightClickIgnore
 						}
+						cx.Cleanup(func() { store.KeyboardFocus(blk, false) })
 						return uiterminal.View{
 							Terminal:            blk.Terminal,
 							Ref:                 blk.Ref,
@@ -302,7 +303,9 @@ func (v View) Render(cx *core.Scope) core.Node {
 									Color:        p.OnAccent,
 								}
 							},
+							OnBlur: func() { store.KeyboardFocus(blk, false) },
 							OnFocus: func() {
+								store.KeyboardFocus(blk, true)
 								w := store.ActiveWindow()
 								if w == nil || w.Layout == nil || w.Layout.FindLayer(v.BlockID) == nil {
 									return

@@ -684,9 +684,14 @@ func (s *Store) newTabInSession(sess *SessionState, label string) {
 		return
 	}
 	if s.opts.Embed != nil {
+		background := s.nextSpec != nil && s.nextSpec.Background && len(sess.Windows) > 0
 		win := s.newEmbeddedWindow()
 		win.Label = strings.TrimSpace(label)
 		sess.Windows = append(sess.Windows, win)
+		if background {
+			s.bump()
+			return
+		}
 		sess.ActiveWindowID = win.WindowID
 		s.recordFocus(win.Layout.FocusedBlockID)
 		s.focusBlockRef(win.Layout.FocusedBlockID)

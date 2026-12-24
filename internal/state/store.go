@@ -80,6 +80,8 @@ type BlockState struct {
 	LinkError      string
 	orNew          bool // a new session will do when SessionID is gone
 	Title          string
+	Named          bool   // Title was given by the host app or the user and wins over the program's
+	programTitle   string // what the program called itself while Named
 	Pwd            string
 	ShellPID       int
 	GitBranch      string
@@ -263,6 +265,7 @@ type Store struct {
 
 	opening   *BlockState // the block whose terminal the backend is opening
 	nextSpec  *BlockSpec  // what the next pane shows, from OpenWith
+	keyboard  string      // the pane whose terminal has the keyboard focus
 	opened    string      // the pane OpenWith opened
 
 	autoFocus bool // panes of an embedded Store take the focus as they mount
@@ -1518,10 +1521,7 @@ func (s *Store) createBlockFrom(blockID, label string, spec BlockSpec) *BlockSta
 		OnTitle: func(title string) {
 			blk.AgentDetector.FeedTitle(title)
 			s.post(func() {
-				if b := s.Blocks[blockID]; b != nil && title != "" && b.Title != title {
-					b.Title = title
-					s.bumpStatus()
-				}
+				s.programTitled(blockID, title)
 			})
 		},
 		OnShellPID: func(pid int) {
@@ -1553,10 +1553,7 @@ func (s *Store) openTerminalForBlock(blk *BlockState) *terminal.Terminal {
 				blk.AgentDetector.FeedTitle(title)
 			}
 			s.post(func() {
-				if b := s.Blocks[id]; b != nil && title != "" && b.Title != title {
-					b.Title = title
-					s.bumpStatus()
-				}
+				s.programTitled(id, title)
 			})
 		},
 		OnDir: func(id, dir string) {

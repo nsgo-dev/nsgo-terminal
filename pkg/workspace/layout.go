@@ -56,7 +56,9 @@ type PaneLayout struct {
 	SessionID string `json:"session,omitempty"`
 	Kind      string `json:"kind,omitempty"`
 	Title     string `json:"title,omitempty"`
-	Dir       string `json:"dir,omitempty"`
+	// Named says the title was given with Workspace.RenamePane.
+	Named bool   `json:"named,omitempty"`
+	Dir   string `json:"dir,omitempty"`
 }
 
 func paneOf(blk *state.BlockState) Pane {
@@ -79,7 +81,7 @@ func paneOf(blk *state.BlockState) Pane {
 }
 
 func (o OpenOptions) spec() state.BlockSpec {
-	spec := state.BlockSpec{SessionID: o.SessionID, Title: o.Title, Dir: o.Dir}
+	spec := state.BlockSpec{SessionID: o.SessionID, Title: o.Title, Dir: o.Dir, Background: o.Background}
 	if o.Kind != "" {
 		spec.Flavor = state.HostFlavorPrefix + o.Kind
 	}
@@ -134,10 +136,10 @@ func nodeOf(s *state.Store, n *layout.Node) *Node {
 		return nil
 	}
 	p := paneOf(blk)
-	return &Node{Pane: &PaneLayout{ID: n.BlockID, SessionID: p.SessionID, Kind: p.Kind, Title: p.Title, Dir: p.Dir}}
+	return &Node{Pane: &PaneLayout{ID: n.BlockID, SessionID: p.SessionID, Kind: p.Kind, Title: p.Title, Named: blk != nil && blk.Named, Dir: p.Dir}}
 }
 
-// equal ignores titles and directories, which programs change all the time and OnChange reports.
+// equal ignores the titles and directories that programs change all the time and OnChange reports.
 func (l Layout) equal(other Layout) bool {
 	return reflect.DeepEqual(l.arrangement(), other.arrangement())
 }
@@ -164,7 +166,10 @@ func (n *Node) arrangement() *Node {
 	}
 	c := *n
 	if n.Pane != nil {
-		c.Pane = &PaneLayout{ID: n.Pane.ID, SessionID: n.Pane.SessionID, Kind: n.Pane.Kind}
+		c.Pane = &PaneLayout{ID: n.Pane.ID, SessionID: n.Pane.SessionID, Kind: n.Pane.Kind, Named: n.Pane.Named}
+		if n.Pane.Named {
+			c.Pane.Title = n.Pane.Title
+		}
 	}
 	c.First, c.Second = n.First.arrangement(), n.Second.arrangement()
 	return &c
@@ -238,7 +243,9 @@ func restoreNode(s *state.Store, n *Node, seen map[string]bool) *layout.Node {
 			id = protocol.NewBlockID()
 		}
 		seen[id] = true
-		s.NewBlockFrom(id, OpenOptions{SessionID: p.SessionID, Kind: p.Kind, Title: p.Title, Dir: p.Dir}.spec())
+		spec := OpenOptions{SessionID: p.SessionID, Kind: p.Kind, Title: p.Title, Dir: p.Dir}.spec()
+		spec.Named = p.Named
+		s.NewBlockFrom(id, spec)
 		return &layout.Node{BlockID: id}
 	}
 	first, second := restoreNode(s, n.First, seen), restoreNode(s, n.Second, seen)
