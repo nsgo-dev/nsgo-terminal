@@ -306,7 +306,7 @@ func (v View) renderSessionTree(cx *core.Scope, lastTapID *string, lastTapAt *ti
 					Hover:          &core.Style{Background: p.HoverBG, Opacity: core.Alpha(1)},
 				},
 				Children: []core.Node{
-					ui.Icon(chevIcon, 10.5, ui.Fixed(p.TextFaint)),
+					theme.Icon(chevIcon, 10.5, theme.Fixed(p.TextFaint)),
 				},
 			},
 			sessLabelNode,
@@ -387,7 +387,7 @@ func (v View) renderSessionTree(cx *core.Scope, lastTapID *string, lastTapAt *ti
 						Hover:          &core.Style{Background: p.HoverBG, Opacity: core.Alpha(1)},
 					},
 					Children: []core.Node{
-						ui.Icon(lucide.Plus, 11.5, ui.Fixed(p.TextMuted)),
+						theme.Icon(lucide.Plus, 11.5, theme.Fixed(p.TextMuted)),
 					},
 				},
 			},
@@ -556,7 +556,7 @@ func (v View) renderSessionTree(cx *core.Scope, lastTapID *string, lastTapAt *ti
 					Hover:          &core.Style{Background: p.HoverBG, Opacity: core.Alpha(1)},
 				},
 				Children: []core.Node{
-					ui.Icon(lucide.Ellipsis, 13, ui.Fixed(p.TextMuted)),
+					theme.Icon(lucide.Ellipsis, 13, theme.Fixed(p.TextMuted)),
 				},
 			})
 
@@ -683,7 +683,7 @@ func (v View) renderSessionTree(cx *core.Scope, lastTapID *string, lastTapAt *ti
 									FlexShrink:     core.NoShrink,
 								},
 								Children: []core.Node{
-									ui.Icon(badgeIcon, 10.5, ui.Fixed(badgeFG)),
+									theme.Icon(badgeIcon, 10.5, theme.Fixed(badgeFG)),
 								},
 							},
 							labelNode,
@@ -839,7 +839,7 @@ func (v View) renderActivityList(cx *core.Scope) core.Node {
 				BorderColor:  p.Hairline,
 			},
 			Children: []core.Node{
-				ui.Icon(lucide.Search, 11, ui.Fixed(p.TextFaint)),
+				theme.Icon(lucide.Search, 11, theme.Fixed(p.TextFaint)),
 				core.Input{
 					TestID:      "sidebar-activity-filter",
 					Placeholder: tr.FilterHint,
@@ -1032,7 +1032,7 @@ func (v View) renderFooter(cx *core.Scope) core.Node {
 							}
 						},
 						Children: []core.Node{
-							ui.Icon(lucide.Bell, 13.5, func() core.Color {
+							theme.Icon(lucide.Bell, 13.5, func() core.Color {
 								p := store.Palette()
 								if store.SidebarTab.Get() == state.SidebarActivity {
 									return p.Text
@@ -1101,7 +1101,7 @@ func quietIconBtn(store *state.Store, icon func() *core.SVG, label, testID strin
 			}
 		},
 		Children: []core.Node{
-			ui.Icon(icon, 13.5, func() core.Color {
+			theme.Icon(icon, 13.5, func() core.Color {
 				p := store.Palette()
 				if active != nil && active() {
 					return p.Text

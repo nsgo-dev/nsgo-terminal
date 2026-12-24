@@ -114,11 +114,11 @@ func (v View) Render(cx *core.Scope) core.Node {
 							core.View{
 								Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 								Children: []core.Node{
-									ui.Icon(lucide.Crosshair, 15, func() core.Color { return store.Palette().Accent }),
-									ui.Textf(func() string { return store.Strings().QuickSelect }, 14, ui.Semibold, func() core.Color { return store.Palette().Text }),
+									theme.Icon(lucide.Crosshair, 15, func() core.Color { return store.Palette().Accent }),
+									theme.Textf(func() string { return store.Strings().QuickSelect }, 14, ui.Semibold, func() core.Color { return store.Palette().Text }),
 								},
 							},
-							ui.Textf(func() string { return store.Strings().QuickSelectHint }, 11, ui.Regular, func() core.Color { return store.Palette().TextMuted }),
+							theme.Textf(func() string { return store.Strings().QuickSelectHint }, 11, ui.Regular, func() core.Color { return store.Palette().TextMuted }),
 						},
 					},
 
@@ -133,7 +133,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 									return core.View{
 										Style: core.Style{Padding: core.All(28), AlignItems: core.AlignCenter, Gap: 8},
 										Children: []core.Node{
-											ui.Icon(lucide.Search, 20, ui.Fixed(p.TextFaint)),
+											theme.Icon(lucide.Search, 20, theme.Fixed(p.TextFaint)),
 											core.Text{Content: tr.NoQuickSelect, Style: core.Style{FontSize: 12.5, Color: p.TextMuted}},
 										},
 									}
@@ -233,7 +233,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 															},
 														},
 													},
-													ui.Icon(kindIcon, 13, ui.Fixed(kindColor)),
+													theme.Icon(kindIcon, 13, theme.Fixed(kindColor)),
 													core.Text{
 														Content:  it.Text,
 														MaxLines: 1,
@@ -270,7 +270,7 @@ func (v View) renderMobile(cx *core.Scope, items []state.QuickSelectItem) core.N
 		body = core.View{
 			Style: core.Style{Padding: core.All(36), AlignItems: core.AlignCenter, Gap: 10},
 			Children: []core.Node{
-				ui.Icon(lucide.Link, 26, ui.Fixed(p.TextFaint)),
+				theme.Icon(lucide.Link, 26, theme.Fixed(p.TextFaint)),
 				core.Text{Content: tr.NoQuickSelect, Style: core.Style{FontSize: 14, Color: p.TextMuted}},
 			},
 		}
@@ -332,7 +332,7 @@ func (v View) renderMobile(cx *core.Scope, items []state.QuickSelectItem) core.N
 					},
 				}
 			} else {
-				actionBtn = ui.Icon(lucide.Copy, 16, ui.Fixed(p.TextFaint))
+				actionBtn = theme.Icon(lucide.Copy, 16, theme.Fixed(p.TextFaint))
 			}
 
 			rows = append(rows, core.View{
@@ -359,7 +359,7 @@ func (v View) renderMobile(cx *core.Scope, items []state.QuickSelectItem) core.N
 									FlexShrink:     core.NoShrink,
 								},
 								Children: []core.Node{
-									ui.Icon(kindIcon, 15, ui.Fixed(kindColor)),
+									theme.Icon(kindIcon, 15, theme.Fixed(kindColor)),
 								},
 							},
 							core.View{
@@ -439,10 +439,10 @@ func (v View) renderMobile(cx *core.Scope, items []state.QuickSelectItem) core.N
 									Cursor:         core.CursorPointer,
 								},
 								Children: []core.Node{
-									ui.Icon(lucide.ChevronLeft, 22, func() core.Color { return store.Palette().Accent }),
+									theme.Icon(lucide.ChevronLeft, 22, func() core.Color { return store.Palette().Accent }),
 								},
 							},
-							ui.Textf(func() string { return store.Strings().QuickSelect }, 17, ui.Semibold, func() core.Color { return store.Palette().Text }),
+							theme.Textf(func() string { return store.Strings().QuickSelect }, 17, ui.Semibold, func() core.Color { return store.Palette().Text }),
 							core.View{Style: core.Style{Width: core.Pt(44)}},
 						},
 					},

@@ -6,6 +6,7 @@ import (
 	"github.com/nsgo-dev/nsgo-terminal/internal/hostconn"
 	"github.com/nsgo-dev/nsgo-terminal/internal/motion"
 	"github.com/nsgo-dev/nsgo-terminal/internal/state"
+	"github.com/nsgo-dev/nsgo-terminal/internal/theme"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
 )
@@ -85,7 +86,7 @@ func (v View) renderLinkBar(blk *state.BlockState) core.Node {
 							}
 						},
 						Children: []core.Node{
-							ui.Textf(func() string { return store.Strings().Reconnect }, 11, ui.Semibold, func() core.Color { return store.Palette().OnAccent }),
+							theme.Textf(func() string { return store.Strings().Reconnect }, 11, ui.Semibold, func() core.Color { return store.Palette().OnAccent }),
 						},
 					},
 				},

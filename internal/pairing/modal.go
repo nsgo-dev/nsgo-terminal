@@ -115,8 +115,8 @@ func (m Modal) renderOpen(cx *core.Scope) core.Node {
 							core.View{
 								Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 								Children: []core.Node{
-									ui.Icon(lucide.Smartphone, 15, func() core.Color { return store.Palette().Accent }),
-									ui.Textf(func() string { return store.Strings().PairMobileDevice }, 14, ui.Semibold, func() core.Color { return store.Palette().Text }),
+									theme.Icon(lucide.Smartphone, 15, func() core.Color { return store.Palette().Accent }),
+									theme.Textf(func() string { return store.Strings().PairMobileDevice }, 14, ui.Semibold, func() core.Color { return store.Palette().Text }),
 								},
 							},
 							core.View{
@@ -138,7 +138,7 @@ func (m Modal) renderOpen(cx *core.Scope) core.Node {
 									}
 								},
 								Children: []core.Node{
-									ui.Icon(lucide.X, 14, func() core.Color { return store.Palette().TextMuted }),
+									theme.Icon(lucide.X, 14, func() core.Color { return store.Palette().TextMuted }),
 								},
 							},
 						},
@@ -181,7 +181,7 @@ func (m Modal) renderOpen(cx *core.Scope) core.Node {
 											Gap:          12,
 										},
 										Children: []core.Node{
-											ui.Icon(lucide.QrCode, 28, ui.Fixed(p.TextFaint)),
+											theme.Icon(lucide.QrCode, 28, theme.Fixed(p.TextFaint)),
 											core.Text{
 												Content: msg,
 												Style:   core.Style{FontSize: 12, Color: p.TextMuted, TextAlign: core.TextAlignCenter},
@@ -265,7 +265,7 @@ func (m Modal) renderPendingCard(req *protocol.PendingPairRequest, p theme.Chrom
 					JustifyContent: core.JustifyCenter,
 				},
 				Children: []core.Node{
-					ui.Icon(lucide.ShieldCheck, 20, ui.Fixed(p.Accent)),
+					theme.Icon(lucide.ShieldCheck, 20, theme.Fixed(p.Accent)),
 				},
 			},
 			core.Text{
@@ -461,7 +461,7 @@ func (m Modal) renderQRSession(cx *core.Scope, sess *protocol.PairingSession, p 
 							Hover:        &core.Style{Background: p.HoverBG},
 						},
 						Children: []core.Node{
-							ui.Icon(lucide.Copy, 13, ui.Fixed(p.Text)),
+							theme.Icon(lucide.Copy, 13, theme.Fixed(p.Text)),
 							core.Text{Content: tr.CopyLink, Style: core.Style{FontSize: 12, FontWeight: ui.Medium, Color: p.Text}},
 						},
 					},
@@ -485,7 +485,7 @@ func (m Modal) renderQRSession(cx *core.Scope, sess *protocol.PairingSession, p 
 							Hover:        &core.Style{Background: p.HoverBG},
 						},
 						Children: []core.Node{
-							ui.Icon(lucide.RefreshCw, 13, ui.Fixed(p.Text)),
+							theme.Icon(lucide.RefreshCw, 13, theme.Fixed(p.Text)),
 							core.Text{Content: tr.RegenerateQR, Style: core.Style{FontSize: 12, FontWeight: ui.Medium, Color: p.Text}},
 						},
 					},
@@ -574,7 +574,7 @@ func (m Modal) renderPairedDevices(status *protocol.PairingStatus, p theme.Chrom
 					core.View{
 						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, FlexGrow: 1, MinWidth: core.Pt(0)},
 						Children: []core.Node{
-							ui.Icon(devIcon, 15, ui.Fixed(p.Accent)),
+							theme.Icon(devIcon, 15, theme.Fixed(p.Accent)),
 							core.View{
 								Style: core.Style{Gap: 1, FlexGrow: 1, MinWidth: core.Pt(0)},
 								Children: []core.Node{

@@ -287,7 +287,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 									core.Dynamic(func(cx *core.Scope) core.Node {
 										return motion.PulseDot{Color: store.Palette().StatusBlocked, Size: 7, Active: true}
 									}),
-									ui.Textf(func() string {
+									theme.Textf(func() string {
 										tr := store.Strings()
 										return tr.ConnectionLost + " · " + tr.Reconnecting
 									}, 12, ui.Medium, func() core.Color { return store.Palette().StatusBlocked }),
@@ -310,7 +310,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 									}
 								},
 								Children: []core.Node{
-									ui.Textf(func() string { return store.Strings().Reconnect }, 11.5, ui.Semibold, func() core.Color { return store.Palette().OnAccent }),
+									theme.Textf(func() string { return store.Strings().Reconnect }, 11.5, ui.Semibold, func() core.Color { return store.Palette().OnAccent }),
 								},
 							},
 						},
@@ -353,7 +353,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 									Gap:            12,
 								},
 								Children: []core.Node{
-									ui.Text(store.Strings().NoPanes, 13, ui.Regular, func() core.Color { return store.Palette().TextMuted }),
+									theme.Text(store.Strings().NoPanes, 13, ui.Regular, func() core.Color { return store.Palette().TextMuted }),
 									core.View{
 										TestID: "workspace-empty-new-tab",
 										OnPress: func(core.PressEvent) {
@@ -375,7 +375,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 											}
 										},
 										Children: []core.Node{
-											ui.Text("+ "+store.Strings().NewTab, 12, ui.Medium, func() core.Color { return store.Palette().Text }),
+											theme.Text("+ "+store.Strings().NewTab, 12, ui.Medium, func() core.Color { return store.Palette().Text }),
 										},
 									},
 								},
@@ -689,8 +689,8 @@ func (v View) Render(cx *core.Scope) core.Node {
 									}
 								},
 								Children: []core.Node{
-									ui.Icon(lucide.Minimize2, 11, func() core.Color { return store.Palette().OnAccent }),
-									ui.Text(store.Strings().Zoomed, 10, ui.Bold, func() core.Color { return store.Palette().OnAccent }),
+									theme.Icon(lucide.Minimize2, 11, func() core.Color { return store.Palette().OnAccent }),
+									theme.Text(store.Strings().Zoomed, 10, ui.Bold, func() core.Color { return store.Palette().OnAccent }),
 								},
 							}
 						},
@@ -746,8 +746,8 @@ func (v View) Render(cx *core.Scope) core.Node {
 										}
 									},
 									Children: []core.Node{
-										ui.Icon(lucide.PictureInPicture2, 11, func() core.Color { return store.Palette().Accent }),
-										ui.Text(title, 11, ui.Medium, func() core.Color { return store.Palette().Text }),
+										theme.Icon(lucide.PictureInPicture2, 11, func() core.Color { return store.Palette().Accent }),
+										theme.Text(title, 11, ui.Medium, func() core.Color { return store.Palette().Text }),
 									},
 								})
 							}
@@ -891,7 +891,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 									}
 								},
 								Children: []core.Node{
-									ui.Textf(func() string { return store.Strings().StopBroadcast }, 11, ui.Semibold, func() core.Color { return store.Palette().StatusBlocked }),
+									theme.Textf(func() string { return store.Strings().StopBroadcast }, 11, ui.Semibold, func() core.Color { return store.Palette().StatusBlocked }),
 								},
 							},
 						},
@@ -1099,8 +1099,8 @@ func renderFloatingLayer(cx *core.Scope, store *state.Store, fl *layout.Layer, f
 					core.View{
 						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 						Children: []core.Node{
-							ui.Icon(lucide.PictureInPicture2, 12, func() core.Color { return store.Palette().Accent }),
-							ui.Text(title, 11, ui.Semibold, func() core.Color { return store.Palette().Text }),
+							theme.Icon(lucide.PictureInPicture2, 12, func() core.Color { return store.Palette().Accent }),
+							theme.Text(title, 11, ui.Semibold, func() core.Color { return store.Palette().Text }),
 						},
 					},
 					core.View{
@@ -1170,7 +1170,7 @@ func floatBtn(store *state.Store, icon func() *core.SVG, label, testID string, o
 			}
 		},
 		Children: []core.Node{
-			ui.Icon(icon, 12, func() core.Color { return store.Palette().TextMuted }),
+			theme.Icon(icon, 12, func() core.Color { return store.Palette().TextMuted }),
 		},
 	}
 }

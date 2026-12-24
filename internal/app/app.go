@@ -16,12 +16,12 @@ import (
 	"github.com/nsgo-dev/nsgo-terminal/internal/snippets"
 	"github.com/nsgo-dev/nsgo-terminal/internal/state"
 	"github.com/nsgo-dev/nsgo-terminal/internal/statusbar"
+	"github.com/nsgo-dev/nsgo-terminal/internal/theme"
 	"github.com/nsgo-dev/nsgo-terminal/internal/toast"
 	"github.com/nsgo-dev/nsgo-terminal/internal/workspace"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
-	"github.com/nsgo-dev/nsgo/ui"
 )
 
 const sidebarSlideDuration = 240 * time.Millisecond
@@ -436,7 +436,7 @@ func NewRoot(opts state.Options, onStore func(*state.Store)) func(cx *core.Scope
 														}
 													},
 													Children: []core.Node{
-														ui.Icon(lucide.PanelLeft, 13.5, func() core.Color { return store.Palette().TextMuted }),
+														theme.Icon(lucide.PanelLeft, 13.5, func() core.Color { return store.Palette().TextMuted }),
 													},
 												}
 											},

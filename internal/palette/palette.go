@@ -537,7 +537,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 							}
 						},
 						Children: []core.Node{
-							ui.Icon(lucide.Search, 15, func() core.Color { return store.Palette().Accent }),
+							theme.Icon(lucide.Search, 15, func() core.Color { return store.Palette().Accent }),
 							core.Input{
 								TestID:      "palette-input",
 								AutoFocus:   true,
@@ -567,7 +567,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 									return core.View{
 										Style: core.Style{Padding: core.All(24), AlignItems: core.AlignCenter},
 										Children: []core.Node{
-											ui.Textf(func() string { return store.Strings().NoResults }, 12, ui.Regular, func() core.Color { return store.Palette().TextFaint }),
+											theme.Textf(func() string { return store.Strings().NoResults }, 12, ui.Regular, func() core.Color { return store.Palette().TextFaint }),
 										},
 									}
 								},
@@ -680,7 +680,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 																if ic == nil {
 																	return core.Group{}
 																}
-																return ui.Icon(ic, 13.5, func() core.Color {
+																return theme.Icon(ic, 13.5, func() core.Color {
 																	pal := store.Palette()
 																	if selected.Get() == slot {
 																		return pal.Accent
@@ -813,7 +813,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 									keyHintChip(store, "Esc", store.Strings().Close),
 								},
 							},
-							ui.Textf(func() string {
+							theme.Textf(func() string {
 								res := filtered.Get()
 								if strings.TrimSpace(query.Get()) == "" {
 									return store.AppName()
@@ -847,10 +847,10 @@ func keyHintChip(store *state.Store, k, label string) core.Node {
 					}
 				},
 				Children: []core.Node{
-					ui.Text(k, 9.5, ui.Medium, func() core.Color { return store.Palette().TextMuted }),
+					theme.Text(k, 9.5, ui.Medium, func() core.Color { return store.Palette().TextMuted }),
 				},
 			},
-			ui.Text(label, 10.5, ui.Regular, func() core.Color { return store.Palette().TextFaint }),
+			theme.Text(label, 10.5, ui.Regular, func() core.Color { return store.Palette().TextFaint }),
 		},
 	}
 }

@@ -153,7 +153,7 @@ func (v View) renderTerminalTab(cx *core.Scope) core.Node {
 							Active:         motion.PressScale(),
 						},
 						Children: []core.Node{
-							ui.Icon(lucide.Search, 15.5, ui.Fixed(p.TextMuted)),
+							theme.Icon(lucide.Search, 15.5, theme.Fixed(p.TextMuted)),
 						},
 					}),
 					menu.Only(store, "client.snippets.toggle", core.View{
@@ -176,7 +176,7 @@ func (v View) renderTerminalTab(cx *core.Scope) core.Node {
 							Active:         motion.PressScale(),
 						},
 						Children: []core.Node{
-							ui.Icon(lucide.Bookmark, 15.5, ui.Fixed(p.TextMuted)),
+							theme.Icon(lucide.Bookmark, 15.5, theme.Fixed(p.TextMuted)),
 						},
 					}),
 					menu.Only(store, "client.quick_select.toggle", core.View{
@@ -199,7 +199,7 @@ func (v View) renderTerminalTab(cx *core.Scope) core.Node {
 							Active:         motion.PressScale(),
 						},
 						Children: []core.Node{
-							ui.Icon(lucide.Link, 15.5, ui.Fixed(p.TextMuted)),
+							theme.Icon(lucide.Link, 15.5, theme.Fixed(p.TextMuted)),
 						},
 					}),
 					core.View{
@@ -227,7 +227,7 @@ func (v View) renderTerminalTab(cx *core.Scope) core.Node {
 							Active:     motion.PressScale(),
 						},
 						Children: []core.Node{
-							ui.Icon(lucide.Wrench, 15.5, ui.Fixed(func() core.Color {
+							theme.Icon(lucide.Wrench, 15.5, theme.Fixed(func() core.Color {
 								if toolsOpen.Get() {
 									return p.Accent
 								}
@@ -263,7 +263,7 @@ func (v View) renderTerminalTab(cx *core.Scope) core.Node {
 								Active:         motion.PressScale(),
 							},
 							Children: []core.Node{
-								ui.Icon(lucide.KeyboardOff, 16, ui.Fixed(p.Text)),
+								theme.Icon(lucide.KeyboardOff, 16, theme.Fixed(p.Text)),
 							},
 						}
 					},
@@ -287,7 +287,7 @@ func (v View) renderTerminalTab(cx *core.Scope) core.Node {
 								Active:         motion.PressScale(),
 							},
 							Children: []core.Node{
-								ui.Icon(lucide.Settings, 17, ui.Fixed(p.TextMuted)),
+								theme.Icon(lucide.Settings, 17, theme.Fixed(p.TextMuted)),
 							},
 						}
 					},
@@ -341,7 +341,7 @@ func (v View) renderTerminalTab(cx *core.Scope) core.Node {
 									MaxLines: 1,
 									Style:    core.Style{FontSize: 13.5, FontWeight: ui.Semibold, Color: p.Text},
 								},
-								ui.Icon(lucide.ChevronDown, 13, ui.Fixed(p.TextFaint)),
+								theme.Icon(lucide.ChevronDown, 13, theme.Fixed(p.TextFaint)),
 							},
 						},
 						core.View{
@@ -759,7 +759,7 @@ func (v View) renderTerminalTab(cx *core.Scope) core.Node {
 									}
 								},
 								Children: []core.Node{
-									ui.Textf(func() string { return store.Strings().QueueAction }, 12.5, ui.Semibold, func() core.Color { return store.Palette().OnAccent }),
+									theme.Textf(func() string { return store.Strings().QueueAction }, 12.5, ui.Semibold, func() core.Color { return store.Palette().OnAccent }),
 								},
 							},
 						},
@@ -951,11 +951,11 @@ func (v View) renderSessionsTab(cx *core.Scope) core.Node {
 										Cursor:         core.CursorPointer,
 									},
 									Children: []core.Node{
-										ui.Icon(lucide.X, 15, ui.Fixed(p.TextFaint)),
+										theme.Icon(lucide.X, 15, theme.Fixed(p.TextFaint)),
 									},
 								})
 							}
-							rightNodes = append(rightNodes, ui.Icon(lucide.ChevronRight, 16, ui.Fixed(p.TextFaint)))
+							rightNodes = append(rightNodes, theme.Icon(lucide.ChevronRight, 16, theme.Fixed(p.TextFaint)))
 
 							labelCol := []core.Node{
 								core.Text{
@@ -989,7 +989,7 @@ func (v View) renderSessionsTab(cx *core.Scope) core.Node {
 													FlexShrink:     core.NoShrink,
 												},
 												Children: []core.Node{
-													ui.Icon(lucide.Terminal, 14, ui.Fixed(dotCol)),
+													theme.Icon(lucide.Terminal, 14, theme.Fixed(dotCol)),
 												},
 											},
 											core.View{
@@ -1030,7 +1030,7 @@ func (v View) renderSessionsTab(cx *core.Scope) core.Node {
 					},
 					Style: core.Style{Padding: core.Symmetric(2, 6), CornerRadius: 6, Cursor: core.CursorPointer},
 					Children: []core.Node{
-						ui.Icon(lucide.Trash, 13, ui.Fixed(p.TextFaint)),
+						theme.Icon(lucide.Trash, 13, theme.Fixed(p.TextFaint)),
 					},
 				})
 			}
@@ -1162,7 +1162,7 @@ func (v View) renderSessionsTab(cx *core.Scope) core.Node {
 										Active:         motion.PressScale(),
 									},
 									Children: []core.Node{
-										ui.Icon(lucide.FolderPlus, 18, ui.Fixed(p.Text)),
+										theme.Icon(lucide.FolderPlus, 18, theme.Fixed(p.Text)),
 									},
 								},
 								core.View{
@@ -1185,7 +1185,7 @@ func (v View) renderSessionsTab(cx *core.Scope) core.Node {
 										Active:         motion.PressScale(),
 									},
 									Children: []core.Node{
-										ui.Icon(lucide.Plus, 20, ui.Fixed(p.OnAccent)),
+										theme.Icon(lucide.Plus, 20, theme.Fixed(p.OnAccent)),
 									},
 								},
 							},
@@ -1336,7 +1336,7 @@ func (v View) renderDevicesTab(cx *core.Scope, linkInput, codeInput *core.Signal
 						Active:         motion.PressScale(),
 					},
 					Children: []core.Node{
-						ui.Icon(lucide.Unplug, 14, ui.Fixed(p.StatusError)),
+						theme.Icon(lucide.Unplug, 14, theme.Fixed(p.StatusError)),
 						core.Text{Content: tr.Disconnect, Style: core.Style{FontSize: 13, FontWeight: ui.Semibold, Color: p.StatusError}},
 					},
 				})
@@ -1391,7 +1391,7 @@ func (v View) renderDevicesTab(cx *core.Scope, linkInput, codeInput *core.Signal
 				Active:         motion.PressScale(),
 			},
 			Children: []core.Node{
-				ui.Icon(lucide.QrCode, 20, ui.Fixed(p.OnAccent)),
+				theme.Icon(lucide.QrCode, 20, theme.Fixed(p.OnAccent)),
 				core.Text{
 					Content: tr.ScanQRCode,
 					Style:   core.Style{FontSize: 16, FontWeight: ui.Semibold, Color: p.OnAccent},
@@ -1510,7 +1510,7 @@ func (v View) renderDevicesTab(cx *core.Scope, linkInput, codeInput *core.Signal
 					Gap:          8,
 				},
 				Children: []core.Node{
-					ui.Icon(lucide.Laptop, 24, ui.Fixed(p.TextFaint)),
+					theme.Icon(lucide.Laptop, 24, theme.Fixed(p.TextFaint)),
 					core.Text{
 						Content: tr.NoPairedDevices,
 						Style:   core.Style{FontSize: 13.5, Color: p.TextMuted},
@@ -1565,7 +1565,7 @@ func (v View) renderDevicesTab(cx *core.Scope, linkInput, codeInput *core.Signal
 										FlexShrink:     core.NoShrink,
 									},
 									Children: []core.Node{
-										ui.Icon(lucide.Laptop, 16, ui.Fixed(iconCol)),
+										theme.Icon(lucide.Laptop, 16, theme.Fixed(iconCol)),
 									},
 								},
 								core.View{
@@ -1593,7 +1593,7 @@ func (v View) renderDevicesTab(cx *core.Scope, linkInput, codeInput *core.Signal
 								Cursor:         core.CursorPointer,
 							},
 							Children: []core.Node{
-								ui.Icon(lucide.Trash, 16, ui.Fixed(p.TextFaint)),
+								theme.Icon(lucide.Trash, 16, theme.Fixed(p.TextFaint)),
 							},
 						},
 					},
@@ -1678,7 +1678,7 @@ func (v View) renderDevicesTab(cx *core.Scope, linkInput, codeInput *core.Signal
 								Active:         &core.Style{Background: p.HoverBG},
 							},
 							Children: []core.Node{
-								ui.Icon(lucide.Plug, 16, ui.Fixed(p.Accent)),
+								theme.Icon(lucide.Plug, 16, theme.Fixed(p.Accent)),
 								core.Text{
 									Content: tr.Connect,
 									Style:   core.Style{FontSize: 15, FontWeight: ui.Semibold, Color: p.Accent},
@@ -1729,7 +1729,7 @@ func (v View) renderDevicesTab(cx *core.Scope, linkInput, codeInput *core.Signal
 								Active:         motion.PressScale(),
 							},
 							Children: []core.Node{
-								ui.Icon(lucide.Settings, 18, ui.Fixed(p.Text)),
+								theme.Icon(lucide.Settings, 18, theme.Fixed(p.Text)),
 							},
 						},
 					},
@@ -1823,7 +1823,7 @@ func (v View) renderBottomBar(cx *core.Scope) core.Node {
 						}
 					},
 					Children: []core.Node{
-						ui.Icon(icon, 19, func() core.Color {
+						theme.Icon(icon, 19, func() core.Color {
 							p := store.Palette()
 							if store.MobileTab.Get() == id {
 								return p.Accent
@@ -1850,7 +1850,7 @@ func (v View) renderBottomBar(cx *core.Scope) core.Node {
 						},
 					},
 				},
-				ui.Textf(label, 11, ui.Medium, func() core.Color {
+				theme.Textf(label, 11, ui.Medium, func() core.Color {
 					p := store.Palette()
 					if store.MobileTab.Get() == id {
 						return p.Accent

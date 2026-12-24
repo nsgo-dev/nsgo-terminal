@@ -239,7 +239,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 							return core.View{
 								Style: core.Style{FlexGrow: 1, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
 								Children: []core.Node{
-									ui.Text(store.Strings().NoPanes, 12, ui.Regular, func() core.Color { return store.Palette().TextMuted }),
+									theme.Text(store.Strings().NoPanes, 12, ui.Regular, func() core.Color { return store.Palette().TextMuted }),
 								},
 							}
 						}
@@ -369,13 +369,13 @@ func (v View) Render(cx *core.Scope) core.Node {
 									core.View{
 										Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 										Children: []core.Node{
-											ui.Icon(lucide.Terminal, 12, func() core.Color {
+											theme.Icon(lucide.Terminal, 12, func() core.Color {
 												if blk.ExitCode != 0 {
 													return store.Palette().StatusError
 												}
 												return store.Palette().TextMuted
 											}),
-											ui.Textf(func() string {
+											theme.Textf(func() string {
 												return exitedText(store, blk)
 											}, 11, ui.Medium, func() core.Color { return store.Palette().Text }),
 										},
@@ -400,7 +400,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 													}
 												},
 												Children: []core.Node{
-													ui.Text(store.Strings().Restart, 11, ui.Semibold, func() core.Color { return store.Palette().OnAccent }),
+													theme.Text(store.Strings().Restart, 11, ui.Semibold, func() core.Color { return store.Palette().OnAccent }),
 												},
 											},
 											core.View{
@@ -420,7 +420,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 													}
 												},
 												Children: []core.Node{
-													ui.Text(store.Strings().Close, 11, ui.Medium, func() core.Color { return store.Palette().TextMuted }),
+													theme.Text(store.Strings().Close, 11, ui.Medium, func() core.Color { return store.Palette().TextMuted }),
 												},
 											},
 										},
@@ -455,7 +455,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 									Gap:             8,
 								},
 								Children: []core.Node{
-									ui.Icon(lucide.FileInput, 22, ui.Fixed(p.Accent)),
+									theme.Icon(lucide.FileInput, 22, theme.Fixed(p.Accent)),
 									core.Text{
 										Content: store.Strings().DropToInsertPath,
 										Style:   core.Style{FontSize: 13, FontWeight: ui.Semibold, Color: p.Text},
@@ -642,8 +642,8 @@ func (v View) renderHeader(cx *core.Scope, blk *state.BlockState, isFocused func
 									}
 								},
 								Children: []core.Node{
-									ui.Icon(lucide.Lock, 9.5, func() core.Color { return store.Palette().StatusBlocked }),
-									ui.Text(store.Strings().PaneLockedBadge, 9.5, ui.Semibold, func() core.Color { return store.Palette().StatusBlocked }),
+									theme.Icon(lucide.Lock, 9.5, func() core.Color { return store.Palette().StatusBlocked }),
+									theme.Text(store.Strings().PaneLockedBadge, 9.5, ui.Semibold, func() core.Color { return store.Palette().StatusBlocked }),
 								},
 							}
 						},
@@ -661,7 +661,7 @@ func (v View) renderHeader(cx *core.Scope, blk *state.BlockState, isFocused func
 									return core.Style{Padding: core.Symmetric(1, 5), CornerRadius: 4, Background: theme.WithAlpha(p.StatusError, 0.18)}
 								},
 								Children: []core.Node{
-									ui.Text(store.Strings().Exited, 9, ui.Bold, func() core.Color { return store.Palette().StatusError }),
+									theme.Text(store.Strings().Exited, 9, ui.Bold, func() core.Color { return store.Palette().StatusError }),
 								},
 							}
 						},
@@ -748,7 +748,7 @@ func (v View) renderFindBar(cx *core.Scope, blk *state.BlockState) core.Node {
 			}
 		},
 		Children: []core.Node{
-			ui.Icon(lucide.Search, 13, func() core.Color { return store.Palette().TextMuted }),
+			theme.Icon(lucide.Search, 13, func() core.Color { return store.Palette().TextMuted }),
 			core.Input{
 				TestID:      "find-input",
 				AutoFocus:   true,
@@ -934,7 +934,7 @@ func microBtn(store *state.Store, icon func() *core.SVG, label, testID string, o
 			}
 		},
 		Children: []core.Node{
-			ui.Icon(icon, 12, func() core.Color { return store.Palette().TextMuted }),
+			theme.Icon(icon, 12, func() core.Color { return store.Palette().TextMuted }),
 		},
 	}
 }

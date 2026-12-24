@@ -6,6 +6,7 @@ import (
 	"github.com/nsgo-dev/nsgo-terminal/internal/menu"
 	"github.com/nsgo-dev/nsgo-terminal/internal/pane"
 	"github.com/nsgo-dev/nsgo-terminal/internal/state"
+	"github.com/nsgo-dev/nsgo-terminal/internal/theme"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
@@ -79,7 +80,7 @@ func installQuickTerminalAndTray(cx *core.Scope, store *state.Store) {
 									core.View{
 										Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 										Children: []core.Node{
-											ui.Icon(lucide.Terminal, 13, ui.Fixed(p.Accent)),
+											theme.Icon(lucide.Terminal, 13, theme.Fixed(p.Accent)),
 											core.Text{Content: "Quick Terminal", Style: core.Style{FontSize: 11.5, FontWeight: ui.Semibold, Color: p.Text}},
 										},
 									},
@@ -92,7 +93,7 @@ func installQuickTerminalAndTray(cx *core.Scope, store *state.Store) {
 										},
 										Style: core.Style{Padding: core.All(4), Cursor: core.CursorPointer},
 										Children: []core.Node{
-											ui.Icon(lucide.X, 13, ui.Fixed(p.TextMuted)),
+											theme.Icon(lucide.X, 13, theme.Fixed(p.TextMuted)),
 										},
 									},
 								},
