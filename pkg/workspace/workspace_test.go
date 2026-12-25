@@ -160,13 +160,13 @@ func (d *daemon) input(id string) string {
 	return d.sessions[id].input.String()
 }
 
-func start(t *testing.T, opts Options) (*nsgotest.App, *Workspace) {
+func start(t *testing.T, opts Options, more ...nsgotest.Option) (*nsgotest.App, *Workspace) {
 	t.Helper()
 	var w *Workspace
 	a := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		w = New(cx, opts)
 		return core.View{Style: core.Style{Width: core.Pct(100), Height: core.Pct(100)}, Children: []core.Node{w.View()}}
-	}, nsgotest.Idiom(core.IdiomDesktop), nsgotest.Size(1000, 700), nsgotest.Locale("en-US"))
+	}, append([]nsgotest.Option{nsgotest.Idiom(core.IdiomDesktop), nsgotest.Size(1000, 700), nsgotest.Locale("en-US")}, more...)...)
 	return a, w
 }
 
@@ -346,6 +346,89 @@ func TestSessionEnds(t *testing.T) {
 	if p, ok := w.Pane(exits[1].ID); !ok || p.State != PaneExited || p.ExitCode != 3 {
 		t.Fatalf("a failed program's pane must stay: %+v", p)
 	}
+}
+
+func TestTheAppIsAskedBeforeAPaneCloses(t *testing.T) {
+	d := newDaemon()
+	var asked [][]Pane
+	var agree []func()
+	let := false
+	closed := 0
+	a, w := start(t, Options{
+		Open: d.open, AutoFocus: true, KeepExited: true, OnEmpty: func() {},
+		OnClose: func(Pane) { closed++ },
+		BeforeClose: func(panes []Pane, close func()) bool {
+			asked, agree = append(asked, panes), append(agree, close)
+			return let
+		},
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS}))
+	live(t, a, w, 1)
+	w.Split(Right, OpenOptions{})
+	w.Split(Right, OpenOptions{})
+	live(t, a, w, 3)
+
+	held := func(how string, sessions ...string) {
+		t.Helper()
+		a.Settle()
+		var got []string
+		if n := len(asked); n > 0 {
+			for _, p := range asked[n-1] {
+				got = append(got, p.SessionID)
+			}
+		}
+		slices.Sort(got)
+		if len(asked) != 1 || !slices.Equal(got, sessions) || len(w.Panes()) != 3 || closed != 0 {
+			t.Fatalf("%s asked %d times, last about %v, and left %d panes", how, len(asked), got, len(w.Panes()))
+		}
+		asked = nil
+	}
+	a.Key("mod+w")
+	held("the shortcut", "s3")
+	a.Press("id:pane-close-" + w.Panes()[0].ID)
+	held("the button of the header", "s1")
+	a.RightClick("id:pane-" + w.Panes()[1].ID)
+	a.ChoosePopup("Close")
+	held("the menu", "s2")
+	w.Do(CloseTab)
+	held("a tab", "s1", "s2", "s3")
+
+	// The answer may come late, and twice.
+	agree[0]()
+	agree[0]()
+	a.Settle()
+	if len(w.Panes()) != 2 || closed != 1 {
+		t.Fatalf("after agreeing %d panes are left, %d closed", len(w.Panes()), closed)
+	}
+	// What the app closes by itself needs no answer.
+	w.ClosePane(w.Panes()[1].ID)
+	a.Settle()
+	if len(w.Panes()) != 1 || len(asked) != 0 {
+		t.Fatalf("ClosePane asked %d times and left %d panes", len(asked), len(w.Panes()))
+	}
+	let = true
+	a.Key("mod+w")
+	if len(w.Panes()) != 0 || len(asked) != 1 {
+		t.Fatalf("asked %d times, and %d panes are left", len(asked), len(w.Panes()))
+	}
+	agree[len(agree)-1]()
+	agree[2]()
+	a.Settle()
+	if closed != 3 {
+		t.Fatalf("%d panes closed", closed)
+	}
+}
+
+func TestAPaneWhoseSessionEndsClosesUnasked(t *testing.T) {
+	d := newDaemon()
+	a, w := start(t, Options{Open: d.open, BeforeClose: func([]Pane, func()) bool {
+		t.Error("asked about a session that ended")
+		return false
+	}})
+	live(t, a, w, 1)
+	w.Split(Right, OpenOptions{})
+	live(t, a, w, 2)
+	d.exit("s2", io.EOF)
+	a.WaitUntil(wait, func() bool { return len(w.Panes()) == 1 })
 }
 
 func TestUnmountingTheViewKeepsSessions(t *testing.T) {

@@ -103,6 +103,7 @@ workspace.Options{
 - **End**: `io.EOF` ends the session, `*workspace.ExitError` with a code. After any other error the pane keeps its place and its text, and connects to the same session again.
 - **Failure**: when a new session was made but could not be reached, return its ID with the error, as above. The pane then tries to reach that session instead of asking for another new one. `Pane.Error` says what went wrong.
 - **Lifetime**: closing a connection only detaches. A session outlives its view, the workspace and your app unless you end it in `OnClose`, which runs only when a pane is closed. `OnOrphan` gets a session that was still being made as the workspace went away, which no saved layout can name.
+- **Asking first**: `BeforeClose` hears about the panes the user is about to close and can hold them back, such as to ask about a command that still runs. Call the function it gets once the user agrees.
 - **Undo**: `UndoClose` asks for the session the closed pane had, and for a new one when `Open` answers `ErrSessionGone`.
 - **Attaching**: `terminals.Split(workspace.Right, workspace.OpenOptions{SessionID: id})` shows a session that exists already and returns the ID of its pane.
 

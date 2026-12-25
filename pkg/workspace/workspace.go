@@ -136,6 +136,8 @@ type Options struct {
 	OnChange func(Pane)
 	// OnExit runs when the session of a pane ended.
 	OnExit func(Pane)
+	// BeforeClose is asked when the user closes a pane, or a tab with all of its panes, and returns whether they may close now. An app that wants to ask first returns false and calls close, on the goroutine of the UI, if the user agrees; close does nothing for what is gone by then. It is not asked when a session ends by itself, nor by the methods ClosePane and CloseTab.
+	BeforeClose func(panes []Pane, close func()) bool
 	// OnClose runs when a pane was closed, by the user or because its session ended. End the session here if it should not outlive its pane. It does not run when the workspace itself goes away.
 	//
 	// SessionID is empty for a pane the app renders and for one that never got a session. A pane closed while Open makes its session is reported again once Open returns the ID.
@@ -275,6 +277,15 @@ func (w *Workspace) storeOptions(apple bool) state.Options {
 	if opts.OnNotification != nil {
 		embed.OnNotification = func(blk *state.BlockState, title, body string) {
 			opts.OnNotification(paneOf(blk), title, body)
+		}
+	}
+	if opts.BeforeClose != nil {
+		embed.BeforeClose = func(blks []*state.BlockState, close func()) bool {
+			panes := make([]Pane, len(blks))
+			for i, blk := range blks {
+				panes[i] = paneOf(blk)
+			}
+			return opts.BeforeClose(panes, close)
 		}
 	}
 	so := state.Options{
@@ -453,9 +464,11 @@ func (w *Workspace) RenameTab(id, title string) { w.store.RenameWindow(id, title
 // RenamePane gives a pane a title that stays whatever its program calls itself. With an empty title the program names it again.
 func (w *Workspace) RenamePane(id, title string) { w.store.RenameBlock(id, title) }
 
-// CloseTab closes a tab and its panes.
+// CloseTab closes a tab and its panes without asking Options.BeforeClose.
 func (w *Workspace) CloseTab(id string) {
-	w.store.Dispatch("client.tab.close", map[string]any{"window_id": id})
+	if w.store.Allowed("client.tab.close") {
+		w.store.CloseTab(id)
+	}
 }
 
 // Split opens a pane beside the active one and returns its ID, or an empty string when FeatureSplits is off or there is no pane to split.
@@ -473,7 +486,7 @@ func (w *Workspace) Float(opts OpenOptions) string {
 // FocusPane makes a pane the active one, on whichever tab it is.
 func (w *Workspace) FocusPane(id string) { w.store.FocusBlock(id) }
 
-// ClosePane closes a pane, on whichever tab it is.
+// ClosePane closes a pane, on whichever tab it is, without asking Options.BeforeClose.
 func (w *Workspace) ClosePane(id string) { w.store.CloseBlock(id) }
 
 // Focus gives the active pane the keyboard focus.
