@@ -2,13 +2,13 @@
   "fill-specializations": [
     {
       "value": {
-        "automatic-gradient": "display-p3:1.0,0.80,0.16,1"
+        "automatic-gradient": "srgb:0.09,0.12,0.15,1"
       }
     },
     {
       "appearance": "dark",
       "value": {
-        "automatic-gradient": "display-p3:0.12,0.11,0.09,1"
+        "automatic-gradient": "srgb:0.05,0.07,0.09,1"
       }
     }
   ],
@@ -20,23 +20,69 @@
       },
       "translucency": {
         "enabled": true,
-        "value": 0.15
+        "value": 0.1
       },
       "layers": [
         {
-          "image-name": "01-thread.svg",
-          "name": "01-thread",
+          "image-name": "01-cursor.svg",
+          "name": "01-cursor"
+        }
+      ]
+    },
+    {
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.2
+      },
+      "layers": [
+        {
+          "image-name": "02-thread-1.svg",
+          "name": "02-thread-1",
           "fill-specializations": [
-            {
-              "appearance": "dark",
-              "value": {
-                "solid": "display-p3:1.0,0.80,0.16,1"
-              }
-            },
             {
               "appearance": "tinted",
               "value": {
                 "solid": "srgb:1,1,1,1"
+              }
+            }
+          ]
+        },
+        {
+          "image-name": "03-thread-2.svg",
+          "name": "03-thread-2",
+          "fill-specializations": [
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "srgb:0.72,0.72,0.72,1"
+              }
+            }
+          ]
+        },
+        {
+          "image-name": "04-thread-3.svg",
+          "name": "04-thread-3",
+          "fill-specializations": [
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "srgb:1,1,1,1"
+              }
+            }
+          ]
+        },
+        {
+          "image-name": "05-thread-4.svg",
+          "name": "05-thread-4",
+          "fill-specializations": [
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "srgb:0.72,0.72,0.72,1"
               }
             }
           ]
