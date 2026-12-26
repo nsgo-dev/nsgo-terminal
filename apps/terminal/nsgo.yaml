@@ -6,7 +6,7 @@ url_schemes: [weft]
 
 icon:
   png: assets/Icon.png
-  apple: assets/AppIcon.icns
+  apple: assets/AppIcon.icon
   android:
     foreground: assets/android-foreground.png
     background: assets/android-background.png
