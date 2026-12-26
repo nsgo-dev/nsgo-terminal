@@ -1246,7 +1246,7 @@ func (v View) renderDevicesTab(cx *core.Scope, linkInput, codeInput *core.Signal
 				return
 			}
 			// Direct ws:// / wss:// connection when no 6-digit pairing code is entered
-			// (empty or static bearer token).
+			// but the server's static token.
 			digitsOnly := strings.ReplaceAll(code, "-", "")
 			isSixDigit := len(digitsOnly) == 6
 			if isSixDigit {

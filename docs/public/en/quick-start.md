@@ -58,6 +58,8 @@ weft server run \
   --ws 0.0.0.0:7502
 ```
 
+Every WebSocket and TCP connection needs a credential, also from the same computer: a paired device, or the token the server was started with. Set one as `WEFT_TOKEN` for the server and its clients, or [pair each device](mobile/). The Unix socket and SSH need none.
+
 On desktop, you can also attach to remote Linux/macOS hosts over SSH without exposing extra ports—`weft --server ssh://user@hostname` (or `WEFT_SERVER=ssh://user@hostname`) bridges traffic through your local OpenSSH client via `ssh -T user@hostname weft server stdio`.
 
 ## Create Your First Session
@@ -96,6 +98,12 @@ Run the Weft client directly in any modern browser connected to your server's We
 ```bash
 go tool nsgo dev -target web ./apps/terminal
 make build-web
+```
+
+A server refuses web pages it does not know. Start it with the origin that serves the client, then open the client with `?server=ws://HOST:7502&token=TOKEN`:
+
+```bash
+WEFT_TOKEN=TOKEN weft server start --ws 0.0.0.0:7502 --allow-origin https://weft.example.com
 ```
 
 ### iOS & Android

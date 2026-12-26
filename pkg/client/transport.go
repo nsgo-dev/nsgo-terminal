@@ -460,6 +460,12 @@ func isWSNormalClose(err error) bool {
 	return status == websocket.StatusNormalClosure || status == websocket.StatusGoingAway
 }
 
+// withoutQuery is a URL for error messages: the query may hold a token.
+func withoutQuery(rawURL string) string {
+	base, _, _ := strings.Cut(rawURL, "?")
+	return base
+}
+
 // wsRPCURL normalizes a base ws:// or wss:// URL to the control RPC endpoint.
 func wsRPCURL(rawURL string) (string, error) {
 	u, err := url.Parse(rawURL)

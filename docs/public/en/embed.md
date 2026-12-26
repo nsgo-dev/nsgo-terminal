@@ -50,7 +50,7 @@ Run it with `go tool nsgo dev`, and package it with `go tool nsgo build` and an 
 - **`Open`** replaces local shells with sessions of your own, as described below. `OnClose`, `Layout`, `OnLayout` and `OnOrphan` then work as they do for a workspace.
 
 :::note[Pairing links]
-Pairing uses links with the scheme `weft:`. Declare it under `url_schemes` in `nsgo.yaml` to open them, or turn off `app.FeaturePairing`, after which the server accepts no network connections.
+Pairing uses links with the scheme `weft:`. Declare it under `url_schemes` in `nsgo.yaml` to open them, or turn off `app.FeaturePairing`, after which the server accepts no network connections. Those need a paired device or the token in `ACME_TERMINAL_TOKEN`. List the origins of your own web client in `ACME_TERMINAL_ALLOW_ORIGIN`.
 :::
 
 ## A Workspace in Your App

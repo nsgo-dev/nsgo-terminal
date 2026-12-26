@@ -179,6 +179,7 @@ func (a App) EnsureServer(sockPath, wsAddr, token string) bool {
 			SocketPath:      sockPath,
 			WSAddr:          ws,
 			Token:           token,
+			AllowedOrigins:  a.allowedOrigins(),
 			ConfigPath:      a.configPath(),
 			StateDir:        stateDir,
 			RestoreSessions: true,
@@ -197,6 +198,10 @@ func (a App) EnsureServer(sockPath, wsAddr, token string) bool {
 		return true
 	}
 	return a.Listen != "" && start("0.0.0.0:0")
+}
+
+func (a App) allowedOrigins() []string {
+	return cli.SplitOrigins(os.Getenv(a.Env("ALLOW_ORIGIN")))
 }
 
 func (a App) reaches(sockPath string, timeout time.Duration) bool {
@@ -218,7 +223,7 @@ func (a App) startInBackground(sockPath, wsAddr, token string) error {
 	if a.ServerCommand == "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
-		_, err := daemon.Start(ctx, cli.ServerRunOptions{SocketPath: sockPath, WSAddr: wsAddr, Token: token, ConfigPath: a.configPath()})
+		_, err := daemon.Start(ctx, cli.ServerRunOptions{SocketPath: sockPath, WSAddr: wsAddr, Token: token, AllowedOrigins: a.allowedOrigins(), ConfigPath: a.configPath()})
 		if err != nil {
 			return err
 		}

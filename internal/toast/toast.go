@@ -29,6 +29,7 @@ func (v View) Render(*core.Scope) core.Node {
 						Position:        core.Absolute,
 						Bottom:          core.Pt(18),
 						Right:           core.Pt(18),
+						MaxWidth:        core.Pt(340),
 						ZIndex:          95,
 						PointerEvents:   core.PointerEventsNone,
 						Direction:       core.Row,
@@ -57,7 +58,10 @@ func (v View) Render(*core.Scope) core.Node {
 							}
 						},
 					},
-					theme.Textf(store.ToastMessage.Get, 12, ui.Medium, func() core.Color { return store.Palette().Text }),
+					core.View{
+						Style:    core.Style{FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
+						Children: []core.Node{theme.Textf(store.ToastMessage.Get, 12, ui.Medium, func() core.Color { return store.Palette().Text })},
+					},
 				},
 			}
 		},

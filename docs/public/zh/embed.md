@@ -50,7 +50,7 @@ func main() {
 - **`Open`** 用你自己的会话替代本地 Shell，见下文。此时 `OnClose`、`Layout`、`OnLayout` 与 `OnOrphan` 的作用与工作区中相同。
 
 :::note[配对链接]
-配对使用 `weft:` 协议的链接。要打开它们，请在 `nsgo.yaml` 的 `url_schemes` 中声明；或者关闭 `app.FeaturePairing`，此后服务端不再接受任何网络连接。
+配对使用 `weft:` 协议的链接。要打开它们，请在 `nsgo.yaml` 的 `url_schemes` 中声明；或者关闭 `app.FeaturePairing`，此后服务端不再接受任何网络连接。网络连接需要已配对的设备，或 `ACME_TERMINAL_TOKEN` 中的令牌。如有自己的网页客户端，请在 `ACME_TERMINAL_ALLOW_ORIGIN` 中列出其来源。
 :::
 
 ## 应用中的工作区

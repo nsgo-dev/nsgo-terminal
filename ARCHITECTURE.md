@@ -39,6 +39,7 @@ apps/terminal (NSGo GUI)          cmd/weft (CLI)
 ## Boundaries
 
 - The server owns all terminal and layout state. Clients render mirror frames and send RPCs; they never own a PTY when connected to a server.
+- Every TCP and WebSocket connection presents a token, also from loopback, and web pages connect only from origins the user allowed. Only the Unix socket and SSH rely on the operating system instead.
 - `pkg/layout`, `pkg/protocol` and `pkg/osc` stay free of I/O and platform code so every target, including WASM, can use them.
 - Everything compiles with `CGO_ENABLED=0` for macOS, Windows, Linux, Android arm64 and `js/wasm`. Platform code uses build tags, as in `internal/launch`.
 - Weft gets no private entry into the UI: what it needs that another app could not have belongs in `app.Options`. `internal/state.Store` stays internal, because its fields follow Weft's screens.
