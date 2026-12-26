@@ -60,7 +60,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 	isMultiPane := func() bool {
 		store.Rev.Get()
 		if w := store.ActiveWindow(); w != nil && w.Layout != nil && w.Layout.Tiled != nil && w.Layout.Tiled.Tree != nil {
-			return len(w.Layout.Tiled.Tree.BlockOrder()) > 1
+			return w.Layout.Tiled.Tree.HasMultipleBlocks()
 		}
 		return v.MultiPane
 	}

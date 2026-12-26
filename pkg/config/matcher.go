@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -83,9 +84,11 @@ type Matcher struct {
 	blockedSets map[string]map[string]bool
 	actions     map[string]ActionSpec
 
-	modeStack   []string
-	pending     []string
-	pendingNode *trieNode
+	modeStack     []string
+	pending       []string
+	pendingNode   *trieNode
+	passKeysCache []string
+	passKeysValid bool
 }
 
 // NewMatcher constructs a Matcher from snap using the current platform's
@@ -116,6 +119,7 @@ func (m *Matcher) Update(snap *Snapshot) {
 	m.loadLocked(snap)
 	m.pending = nil
 	m.pendingNode = nil
+	m.passKeysValid = false
 
 	if len(m.modeStack) > 0 {
 		kept := m.modeStack[:0]
@@ -135,6 +139,7 @@ func (m *Matcher) loadLocked(snap *Snapshot) {
 	m.modes = make(map[string]ModeConfig)
 	m.blockedSets = make(map[string]map[string]bool)
 	m.actions = make(map[string]ActionSpec)
+	m.passKeysValid = false
 
 	if snap == nil {
 		return
@@ -236,6 +241,7 @@ func (m *Matcher) enterModeLocked(mode string) {
 	}
 	m.pending = nil
 	m.pendingNode = nil
+	m.passKeysValid = false
 	if len(m.modeStack) > 0 && m.modeStack[len(m.modeStack)-1] == name {
 		return
 	}
@@ -253,6 +259,7 @@ func (m *Matcher) ExitMode() bool {
 func (m *Matcher) exitModeLocked() bool {
 	m.pending = nil
 	m.pendingNode = nil
+	m.passKeysValid = false
 	if len(m.modeStack) == 0 {
 		return false
 	}
@@ -268,6 +275,7 @@ func (m *Matcher) ExitAllModes() {
 	m.modeStack = nil
 	m.pending = nil
 	m.pendingNode = nil
+	m.passKeysValid = false
 }
 
 // ApplyModeAction handles built-in `client.mode.enter`, `client.mode.exit`, and
@@ -301,6 +309,7 @@ func (m *Matcher) applyModeActionLocked(action string, args map[string]any) bool
 		m.modeStack = nil
 		m.pending = nil
 		m.pendingNode = nil
+		m.passKeysValid = false
 		return true
 	default:
 		return false
@@ -314,6 +323,7 @@ func (m *Matcher) ResetPending() {
 	defer m.mu.Unlock()
 	m.pending = nil
 	m.pendingNode = nil
+	m.passKeysValid = false
 }
 
 // PendingPrefix returns a copy of the pending chord strokes, or nil if none.
@@ -371,6 +381,7 @@ func (m *Matcher) Feed(stroke string) MatchResult {
 		if child == nil {
 			m.pending = nil
 			m.pendingNode = nil
+			m.passKeysValid = false
 			return MatchResult{
 				Status: MatchConsumed,
 				Mode:   curMode,
@@ -418,8 +429,11 @@ func (m *Matcher) Feed(stroke string) MatchResult {
 
 func (m *Matcher) resolveNodeLocked(node *trieNode, normStroke string) MatchResult {
 	if node.binding != nil {
-		m.pending = nil
-		m.pendingNode = nil
+		if len(m.pending) > 0 || m.pendingNode != nil {
+			m.pending = nil
+			m.pendingNode = nil
+			m.passKeysValid = false
+		}
 
 		bCopy := cloneBinding(*node.binding)
 		if IsModeAction(bCopy.Action) {
@@ -437,6 +451,7 @@ func (m *Matcher) resolveNodeLocked(node *trieNode, normStroke string) MatchResu
 	// Prefix node with children: stay pending and return hints for the HUD.
 	m.pending = append(m.pending, normStroke)
 	m.pendingNode = node
+	m.passKeysValid = false
 	return MatchResult{
 		Status: MatchPending,
 		Mode:   m.activeModeLocked(),
@@ -485,6 +500,10 @@ func (m *Matcher) PassKeys() []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	if m.passKeysValid {
+		return slices.Clone(m.passKeysCache)
+	}
+
 	seen := make(map[string]bool)
 	addRoot := func(root *trieNode) {
 		if root == nil {
@@ -512,6 +531,8 @@ func (m *Matcher) PassKeys() []string {
 	}
 
 	if len(seen) == 0 {
+		m.passKeysCache = nil
+		m.passKeysValid = true
 		return nil
 	}
 	out := make([]string, 0, len(seen))
@@ -519,5 +540,7 @@ func (m *Matcher) PassKeys() []string {
 		out = append(out, stroke)
 	}
 	sort.Strings(out)
-	return out
+	m.passKeysCache = out
+	m.passKeysValid = true
+	return slices.Clone(out)
 }

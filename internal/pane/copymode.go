@@ -3,6 +3,7 @@ package pane
 import (
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/nsgo-dev/nsgo-terminal/internal/state"
 )
@@ -23,7 +24,7 @@ func HandleCopyModeKey(cm *state.CopyModeState, key string) (string, bool, bool)
 		if cm.Row >= len(cm.Lines) {
 			cm.Row = len(cm.Lines) - 1
 		}
-		lineLen := len([]rune(cm.Lines[cm.Row]))
+		lineLen := utf8.RuneCountInString(cm.Lines[cm.Row])
 		if cm.Col < 0 {
 			cm.Col = 0
 		}
@@ -62,7 +63,7 @@ func HandleCopyModeKey(cm *state.CopyModeState, key string) (string, bool, bool)
 		cm.Col = 0
 		return "", false, true
 	case "shift+4", "$":
-		lineLen := len([]rune(cm.Lines[cm.Row]))
+		lineLen := utf8.RuneCountInString(cm.Lines[cm.Row])
 		if lineLen > 0 {
 			cm.Col = lineLen - 1
 		} else {
@@ -105,7 +106,7 @@ func HandleCopyModeKey(cm *state.CopyModeState, key string) (string, bool, bool)
 		}
 		if i < 0 && cm.Row > 0 {
 			cm.Row--
-			cm.Col = len([]rune(cm.Lines[cm.Row]))
+			cm.Col = utf8.RuneCountInString(cm.Lines[cm.Row])
 		} else {
 			cm.Col = max(i, 0)
 		}
@@ -161,22 +162,44 @@ func extractSelection(cm *state.CopyModeState) string {
 		c1 = max(c0, min(c1, len(runes)-1))
 		return string(runes[c0 : c1+1])
 	}
-	var out []string
+	out := make([]string, 0, r1-r0+1)
 	for r := r0; r <= r1; r++ {
-		runes := []rune(cm.Lines[r])
 		switch r {
 		case r0:
-			if c0 < len(runes) {
-				out = append(out, string(runes[c0:]))
-			} else {
-				out = append(out, "")
-			}
+			out = append(out, sliceRunesFrom(cm.Lines[r], c0))
 		case r1:
-			end := min(c1+1, len(runes))
-			out = append(out, string(runes[:end]))
+			out = append(out, sliceRunesTo(cm.Lines[r], c1+1))
 		default:
 			out = append(out, cm.Lines[r])
 		}
 	}
 	return strings.Join(out, "\n")
+}
+
+func sliceRunesFrom(s string, start int) string {
+	if start <= 0 {
+		return s
+	}
+	n := 0
+	for i := range s {
+		if n == start {
+			return s[i:]
+		}
+		n++
+	}
+	return ""
+}
+
+func sliceRunesTo(s string, end int) string {
+	if end <= 0 {
+		return ""
+	}
+	n := 0
+	for i := range s {
+		if n == end {
+			return s[:i]
+		}
+		n++
+	}
+	return s
 }

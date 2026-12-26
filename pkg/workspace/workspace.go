@@ -346,41 +346,67 @@ func (w *Workspace) report(fn func(Pane)) func(*state.BlockState) {
 
 // observe tells the host app what changed.
 func (w *Workspace) observe(cx *core.Scope) {
+	watchChange := w.opts.OnChange != nil
+	watchFocus := w.opts.OnFocus != nil
+	watchLayout := w.opts.OnLayout != nil
+	if !watchChange && !watchFocus && !watchLayout {
+		return
+	}
 	var layout Layout
 	var focused string
-	panes := map[string]Pane{}
+	var panes map[string]Pane
+	if watchChange {
+		panes = map[string]Pane{}
+	}
 	first := true
 	cx.Effect(func() {
 		w.store.Rev.Get()
-		w.store.StatusRev.Get()
+		if watchChange || watchLayout {
+			w.store.StatusRev.Get()
+		}
 		w.store.ActiveSessionID.Get()
 		cx.Untrack(func() {
-			nextLayout := w.Layout()
-			nextFocused, _ := w.Focused()
-			next := map[string]Pane{}
-			var changed []Pane
-			for _, p := range w.Panes() {
-				next[p.ID] = p
-				if old, ok := panes[p.ID]; ok && old != p {
-					changed = append(changed, p)
-				}
+			var nextLayout Layout
+			var layoutChanged bool
+			if watchLayout {
+				nextLayout = layoutOf(w.store)
+				layoutChanged = !layout.equal(nextLayout)
+				layout = nextLayout
 			}
-			layoutChanged := !layout.equal(nextLayout)
-			focusChanged := focused != nextFocused.ID
-			layout, focused, panes = nextLayout, nextFocused.ID, next
+			var nextFocused Pane
+			var focusChanged bool
+			if watchFocus {
+				if blk := w.store.ActiveBlock(); blk != nil {
+					nextFocused = paneOf(blk)
+				}
+				focusChanged = focused != nextFocused.ID
+				focused = nextFocused.ID
+			}
+			var changed []Pane
+			if watchChange {
+				curPanes := w.Panes()
+				next := make(map[string]Pane, len(curPanes))
+				for _, p := range curPanes {
+					next[p.ID] = p
+					if old, ok := panes[p.ID]; ok && old != p {
+						changed = append(changed, p)
+					}
+				}
+				panes = next
+			}
 			if first {
 				first = false
 				return
 			}
-			if w.opts.OnChange != nil {
+			if watchChange {
 				for _, p := range changed {
 					w.opts.OnChange(p)
 				}
 			}
-			if focusChanged && w.opts.OnFocus != nil {
+			if focusChanged {
 				w.opts.OnFocus(nextFocused)
 			}
-			if layoutChanged && w.opts.OnLayout != nil {
+			if layoutChanged {
 				w.opts.OnLayout(nextLayout)
 			}
 		})
@@ -562,13 +588,23 @@ func (w *Workspace) Panes() []Pane {
 	if sess == nil {
 		return nil
 	}
-	var panes []Pane
+	panes := make([]Pane, 0, len(w.store.Blocks))
+	appendBlock := func(id string) bool {
+		if blk := w.store.Blocks[id]; blk != nil {
+			panes = append(panes, paneOf(blk))
+		}
+		return true
+	}
 	for _, win := range sess.Windows {
-		for _, layer := range win.Layout.AllLayers() {
-			for _, id := range layer.Tree.BlockOrder() {
-				if p, ok := w.Pane(id); ok {
-					panes = append(panes, p)
-				}
+		if win.Layout == nil {
+			continue
+		}
+		if win.Layout.Tiled != nil && win.Layout.Tiled.Tree != nil {
+			win.Layout.Tiled.Tree.ForEachBlock(appendBlock)
+		}
+		for _, layer := range win.Layout.Floating {
+			if layer.Tree != nil {
+				layer.Tree.ForEachBlock(appendBlock)
 			}
 		}
 	}

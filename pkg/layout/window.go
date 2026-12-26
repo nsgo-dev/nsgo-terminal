@@ -139,8 +139,8 @@ func (w *WindowLayout) RaiseLayer(layerID, aboveID string) error {
 	}
 	if w.Tiled != nil && w.Tiled.LayerID == aboveID {
 		// Immediately above tiled means bottom of floating stack.
-		w.Floating = append(w.Floating[:idx], w.Floating[idx+1:]...)
-		w.Floating = append([]*Layer{layer}, w.Floating...)
+		copy(w.Floating[1:idx+1], w.Floating[:idx])
+		w.Floating[0] = layer
 		w.reindexFloating()
 		return nil
 	}
@@ -169,8 +169,8 @@ func (w *WindowLayout) LowerLayer(layerID, belowID string) error {
 	}
 	layer := w.Floating[idx]
 	if belowID == "" {
-		w.Floating = append(w.Floating[:idx], w.Floating[idx+1:]...)
-		w.Floating = append([]*Layer{layer}, w.Floating...)
+		copy(w.Floating[1:idx+1], w.Floating[:idx])
+		w.Floating[0] = layer
 		w.reindexFloating()
 		return nil
 	}
@@ -301,18 +301,25 @@ func (w *WindowLayout) AllLayers() []*Layer {
 
 // ToLayerViews builds protocol.LayerView snapshots for all layers in ZIndex order.
 func (w *WindowLayout) ToLayerViews(lookup func(blockID string) (protocol.BlockView, bool)) []protocol.LayerView {
-	layers := w.AllLayers()
-	views := make([]protocol.LayerView, 0, len(layers))
-	for _, l := range layers {
+	n := len(w.Floating)
+	if w.Tiled != nil {
+		n++
+	}
+	views := make([]protocol.LayerView, 0, n)
+	appendLayer := func(l *Layer) {
 		var layoutView *protocol.LayoutNodeView
 		var blocks []protocol.BlockView
 		if l.Tree != nil {
 			layoutView = l.Tree.ToView()
 			if lookup != nil {
-				for _, bid := range l.Tree.BlockOrder() {
-					if bv, ok := lookup(bid); ok {
-						blocks = append(blocks, bv)
-					}
+				if cnt := l.Tree.BlockCount(); cnt > 0 {
+					blocks = make([]protocol.BlockView, 0, cnt)
+					l.Tree.ForEachBlock(func(bid string) bool {
+						if bv, ok := lookup(bid); ok {
+							blocks = append(blocks, bv)
+						}
+						return true
+					})
 				}
 			}
 		}
@@ -326,6 +333,12 @@ func (w *WindowLayout) ToLayerViews(lookup func(blockID string) (protocol.BlockV
 			Blocks:    blocks,
 		})
 	}
+	if w.Tiled != nil {
+		appendLayer(w.Tiled)
+	}
+	for _, l := range w.Floating {
+		appendLayer(l)
+	}
 	return views
 }
 
@@ -335,13 +348,13 @@ func (w *WindowLayout) pickFallbackFocus() string {
 		if l.Minimized || l.Tree == nil {
 			continue
 		}
-		if order := l.Tree.BlockOrder(); len(order) > 0 {
-			return order[0]
+		if id := l.Tree.FirstBlockID(); id != "" {
+			return id
 		}
 	}
 	if w.Tiled != nil && w.Tiled.Tree != nil {
-		if order := w.Tiled.Tree.BlockOrder(); len(order) > 0 {
-			return order[0]
+		if id := w.Tiled.Tree.FirstBlockID(); id != "" {
+			return id
 		}
 	}
 	return ""

@@ -5,6 +5,7 @@ import (
 	"runtime"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // DefaultAppleKeys reports whether the current platform uses Apple-style
@@ -56,9 +57,6 @@ func (k KeySpec) Equal(other KeySpec) bool {
 	}
 	return true
 }
-
-// Canonical modifier order matching Weft: ctrl, alt, shift, cmd.
-var canonicalModOrder = []string{"ctrl", "alt", "shift", "cmd"}
 
 // keyAliases maps common key aliases to their canonical lower-case key names.
 var keyAliases = map[string]string{
@@ -143,26 +141,19 @@ var shiftedSymbols = map[string]string{
 	"?":  "/",
 }
 
-// displayKeyAliases maps canonical key names to their compact display names
-// used by `weft keymap`.
-var displayKeyAliases = map[string]string{
-	"escape": "esc",
-}
-
 // FormatStrokeDisplay formats a canonical stroke for display in `weft keymap`
 // and Key Sequence Hints HUDs.
 func FormatStrokeDisplay(canonicalStroke string) string {
 	if canonicalStroke == "" {
 		return ""
 	}
-	mods, key := splitStrokeParts(canonicalStroke)
-	if disp, ok := displayKeyAliases[key]; ok {
-		key = disp
+	if canonicalStroke == "escape" {
+		return "esc"
 	}
-	if len(mods) == 0 {
-		return key
+	if strings.HasSuffix(canonicalStroke, "+escape") {
+		return canonicalStroke[:len(canonicalStroke)-len("escape")] + "esc"
 	}
-	return strings.Join(append(mods, key), "+")
+	return canonicalStroke
 }
 
 // FormatDisplay parses a key specification and returns its `weft keymap` display
@@ -238,6 +229,61 @@ func NormalizeStroke(raw string) (string, error) {
 	return NormalizeStrokeWith(raw, DefaultAppleKeys())
 }
 
+const (
+	modBitCtrl uint8 = 1 << iota
+	modBitAlt
+	modBitShift
+	modBitCmd
+)
+
+func normalizeModifierBit(tok string, apple bool) (uint8, bool) {
+	s := strings.TrimSpace(tok)
+	switch s {
+	case "ctrl", "control", "ctl":
+		return modBitCtrl, true
+	case "alt", "opt", "option":
+		return modBitAlt, true
+	case "shift":
+		return modBitShift, true
+	case "cmd", "command", "super", "meta", "win", "logo", "gui":
+		return modBitCmd, true
+	case "mod", "primary":
+		if apple {
+			return modBitCmd, true
+		}
+		return modBitCtrl, true
+	}
+	if !needsLower(s) {
+		return 0, false
+	}
+	switch strings.ToLower(s) {
+	case "ctrl", "control", "ctl":
+		return modBitCtrl, true
+	case "alt", "opt", "option":
+		return modBitAlt, true
+	case "shift":
+		return modBitShift, true
+	case "cmd", "command", "super", "meta", "win", "logo", "gui":
+		return modBitCmd, true
+	case "mod", "primary":
+		if apple {
+			return modBitCmd, true
+		}
+		return modBitCtrl, true
+	default:
+		return 0, false
+	}
+}
+
+func needsLower(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if (s[i] >= 'A' && s[i] <= 'Z') || s[i] >= 0x80 {
+			return true
+		}
+	}
+	return false
+}
+
 // NormalizeStrokeWith normalizes a single key stroke (e.g. "Ctrl+Shift+P",
 // "mod+t", "esc", "|") into canonical modifier order ("ctrl", "alt", "shift",
 // "cmd") plus canonical key name.
@@ -247,53 +293,140 @@ func NormalizeStrokeWith(raw string, apple bool) (string, error) {
 		return "", fmt.Errorf("empty key stroke")
 	}
 
-	modTokens, keyToken, err := parseStrokeParts(s)
-	if err != nil {
-		return "", err
-	}
+	var mods uint8
+	var keyToken string
+	canonical := true
+	var lastBit uint8
 
-	hasMod := make(map[string]bool, 4)
-	for _, m := range modTokens {
-		canon, ok := normalizeModifier(m, apple)
-		if !ok {
-			return "", fmt.Errorf("unknown modifier %q in stroke %q", m, raw)
+	if s == "+" {
+		keyToken = "+"
+	} else {
+		var modPrefix string
+		hasModPrefix := false
+		if strings.HasSuffix(s, "++") {
+			modPrefix = s[:len(s)-2]
+			if modPrefix == "" {
+				return "", fmt.Errorf("malformed stroke %q", s)
+			}
+			hasModPrefix = true
+			keyToken = "+"
+		} else if strings.HasSuffix(s, "+") {
+			return "", fmt.Errorf("dangling '+' in stroke %q", s)
+		} else if lastPlus := strings.LastIndexByte(s, '+'); lastPlus >= 0 {
+			modPrefix = s[:lastPlus]
+			hasModPrefix = true
+			keyToken = strings.TrimSpace(s[lastPlus+1:])
+			if keyToken == "" {
+				return "", fmt.Errorf("missing key in stroke %q", s)
+			}
+			if len(keyToken) != len(s)-lastPlus-1 {
+				canonical = false
+			}
+		} else {
+			keyToken = s
 		}
-		hasMod[canon] = true
+
+		if hasModPrefix {
+			if modPrefix == "" {
+				return "", fmt.Errorf("empty modifier in stroke %q", s)
+			}
+			for rest := modPrefix; ; {
+				part, after, hasPlus := strings.Cut(rest, "+")
+				trimmedPart := strings.TrimSpace(part)
+				if trimmedPart == "" {
+					return "", fmt.Errorf("empty modifier in stroke %q", s)
+				}
+				bit, ok := normalizeModifierBit(trimmedPart, apple)
+				if !ok {
+					return "", fmt.Errorf("unknown modifier %q in stroke %q", trimmedPart, raw)
+				}
+				if mods&bit != 0 || bit <= lastBit {
+					canonical = false
+				}
+				if canonical {
+					var canonName string
+					switch bit {
+					case modBitCtrl:
+						canonName = "ctrl"
+					case modBitAlt:
+						canonName = "alt"
+					case modBitShift:
+						canonName = "shift"
+					case modBitCmd:
+						canonName = "cmd"
+					}
+					if part != canonName {
+						canonical = false
+					}
+				}
+				mods |= bit
+				lastBit = bit
+				if !hasPlus {
+					break
+				}
+				rest = after
+			}
+		}
 	}
 
 	// Check shifted punctuation before lowercasing so symbols map accurately.
 	if unshifted, ok := shiftedSymbols[keyToken]; ok {
-		hasMod["shift"] = true
+		mods |= modBitShift
 		keyToken = unshifted
+		canonical = false
 	} else {
-		keyToken = strings.ToLower(keyToken)
-		if alias, ok := keyAliases[keyToken]; ok {
+		if needsLower(keyToken) {
+			keyToken = strings.ToLower(keyToken)
+			canonical = false
+		}
+		if alias, ok := keyAliases[keyToken]; ok && alias != keyToken {
 			keyToken = alias
+			canonical = false
 		}
 	}
 
 	// Reject bare modifier names used as the key itself.
-	if _, isMod := normalizeModifier(keyToken, apple); isMod {
+	if _, isMod := normalizeModifierBit(keyToken, apple); isMod {
 		return "", fmt.Errorf("modifier %q cannot be used without a key in stroke %q", keyToken, raw)
 	}
 	if !isValidCanonicalKey(keyToken) {
 		return "", fmt.Errorf("invalid key %q in stroke %q", keyToken, raw)
 	}
 
-	parts := make([]string, 0, 5)
-	for _, m := range canonicalModOrder {
-		if hasMod[m] {
-			parts = append(parts, m)
-		}
+	if canonical {
+		return s, nil
 	}
-	parts = append(parts, keyToken)
-	return strings.Join(parts, "+"), nil
+	if mods == 0 {
+		return keyToken, nil
+	}
+
+	var buf [64]byte
+	out := buf[:0]
+	if mods&modBitCtrl != 0 {
+		out = append(out, "ctrl+"...)
+	}
+	if mods&modBitAlt != 0 {
+		out = append(out, "alt+"...)
+	}
+	if mods&modBitShift != 0 {
+		out = append(out, "shift+"...)
+	}
+	if mods&modBitCmd != 0 {
+		out = append(out, "cmd+"...)
+	}
+	out = append(out, keyToken...)
+	return string(out), nil
 }
 
 // isValidCanonicalKey reports whether key is a valid canonical non-modifier key name.
 func isValidCanonicalKey(key string) bool {
 	if key == "" {
 		return false
+	}
+	// Fast path for single printable ASCII byte (a-z, 0-9, punctuation).
+	if len(key) == 1 {
+		b := key[0]
+		return b > 0x20 && b < 0x7f
 	}
 	switch key {
 	case "escape", "enter", "backspace", "delete", "space", "tab",
@@ -317,8 +450,8 @@ func isValidCanonicalKey(key string) bool {
 		}
 	}
 	// Single printable non-whitespace rune.
-	runes := []rune(key)
-	return len(runes) == 1 && unicode.IsPrint(runes[0]) && !unicode.IsSpace(runes[0])
+	r, size := utf8.DecodeRuneInString(key)
+	return size == len(key) && unicode.IsPrint(r) && !unicode.IsSpace(r)
 }
 
 // isValidModeName reports whether s is a valid Weft mode identifier
@@ -372,68 +505,6 @@ func endsWithModifier(tok string) bool {
 		s = s[idx+1:]
 	}
 	return isModifierToken(s)
-}
-
-// parseStrokeParts splits a single stroke like "ctrl+shift+p", "cmd++", or "+"
-// into its modifier tokens and final key token.
-func parseStrokeParts(s string) ([]string, string, error) {
-	if s == "+" {
-		return nil, "+", nil
-	}
-
-	var mods []string
-	// Handle trailing "++" which denotes modifier(s) followed by the "+" key.
-	if strings.HasSuffix(s, "++") {
-		prefix := s[:len(s)-2]
-		if prefix == "" {
-			return nil, "", fmt.Errorf("malformed stroke %q", s)
-		}
-		for _, part := range strings.Split(prefix, "+") {
-			part = strings.TrimSpace(part)
-			if part == "" {
-				return nil, "", fmt.Errorf("empty modifier in stroke %q", s)
-			}
-			mods = append(mods, part)
-		}
-		return mods, "+", nil
-	}
-
-	if strings.HasSuffix(s, "+") {
-		return nil, "", fmt.Errorf("dangling '+' in stroke %q", s)
-	}
-
-	parts := strings.Split(s, "+")
-	if len(parts) == 1 {
-		return nil, parts[0], nil
-	}
-	for _, part := range parts[:len(parts)-1] {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			return nil, "", fmt.Errorf("empty modifier in stroke %q", s)
-		}
-		mods = append(mods, part)
-	}
-	key := strings.TrimSpace(parts[len(parts)-1])
-	if key == "" {
-		return nil, "", fmt.Errorf("missing key in stroke %q", s)
-	}
-	return mods, key, nil
-}
-
-// splitStrokeParts splits an already-canonical stroke into modifiers and key.
-func splitStrokeParts(canonical string) ([]string, string) {
-	if canonical == "+" {
-		return nil, "+"
-	}
-	if strings.HasSuffix(canonical, "++") {
-		prefix := canonical[:len(canonical)-2]
-		return strings.Split(prefix, "+"), "+"
-	}
-	parts := strings.Split(canonical, "+")
-	if len(parts) == 1 {
-		return nil, parts[0]
-	}
-	return parts[:len(parts)-1], parts[len(parts)-1]
 }
 
 // splitChordTokens splits a key sequence on '>' and whitespace while preserving

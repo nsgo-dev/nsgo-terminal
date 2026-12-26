@@ -1,7 +1,6 @@
 package workspace
 
 import (
-	"reflect"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo-terminal/internal/state"
@@ -95,7 +94,11 @@ func (w *Workspace) Layout() Layout {
 }
 
 func layoutOf(s *state.Store) Layout {
-	out := Layout{Tabs: []TabLayout{}}
+	tabCap := 0
+	for _, sess := range s.Sessions {
+		tabCap += len(sess.Windows)
+	}
+	out := Layout{Tabs: make([]TabLayout, 0, tabCap)}
 	if sess := s.ActiveSession(); sess != nil {
 		out.Active = sess.ActiveWindowID
 	}
@@ -103,9 +106,12 @@ func layoutOf(s *state.Store) Layout {
 		for _, win := range sess.Windows {
 			tab := TabLayout{ID: win.WindowID, Title: win.Label, Group: sess.Label, Focused: win.Layout.FocusedBlockID, Zoomed: win.Layout.ZoomedBlockID}
 			tab.Root = nodeOf(s, win.Layout.Tiled.Tree.Root)
-			for _, layer := range win.Layout.Floating {
-				if root := nodeOf(s, layer.Tree.Root); root != nil {
-					tab.Floating = append(tab.Floating, Floating{Root: root, Bounds: layer.Bounds, Minimized: layer.Minimized})
+			if len(win.Layout.Floating) > 0 {
+				tab.Floating = make([]Floating, 0, len(win.Layout.Floating))
+				for _, layer := range win.Layout.Floating {
+					if root := nodeOf(s, layer.Tree.Root); root != nil {
+						tab.Floating = append(tab.Floating, Floating{Root: root, Bounds: layer.Bounds, Minimized: layer.Minimized})
+					}
 				}
 			}
 			if tab.Root != nil {
@@ -141,38 +147,60 @@ func nodeOf(s *state.Store, n *layout.Node) *Node {
 
 // equal ignores the titles and directories that programs change all the time and OnChange reports.
 func (l Layout) equal(other Layout) bool {
-	return reflect.DeepEqual(l.arrangement(), other.arrangement())
-}
-
-func (l Layout) arrangement() Layout {
-	tabs := make([]TabLayout, len(l.Tabs))
-	for i, tab := range l.Tabs {
-		tab.Root = tab.Root.arrangement()
-		floating := make([]Floating, len(tab.Floating))
-		for j, f := range tab.Floating {
-			f.Root = f.Root.arrangement()
-			floating[j] = f
+	if l.Active != other.Active || len(l.Tabs) != len(other.Tabs) {
+		return false
+	}
+	for i := range l.Tabs {
+		a, b := &l.Tabs[i], &other.Tabs[i]
+		if a.ID != b.ID || a.Title != b.Title || a.Group != b.Group || a.Focused != b.Focused || a.Zoomed != b.Zoomed {
+			return false
 		}
-		tab.Floating = floating
-		tabs[i] = tab
-	}
-	l.Tabs = tabs
-	return l
-}
-
-func (n *Node) arrangement() *Node {
-	if n == nil {
-		return nil
-	}
-	c := *n
-	if n.Pane != nil {
-		c.Pane = &PaneLayout{ID: n.Pane.ID, SessionID: n.Pane.SessionID, Kind: n.Pane.Kind, Named: n.Pane.Named}
-		if n.Pane.Named {
-			c.Pane.Title = n.Pane.Title
+		if !nodeEqual(a.Root, b.Root) {
+			return false
+		}
+		if len(a.Floating) != len(b.Floating) {
+			return false
+		}
+		for j := range a.Floating {
+			fa, fb := &a.Floating[j], &b.Floating[j]
+			if fa.Bounds != fb.Bounds || fa.Minimized != fb.Minimized || !nodeEqual(fa.Root, fb.Root) {
+				return false
+			}
 		}
 	}
-	c.First, c.Second = n.First.arrangement(), n.Second.arrangement()
-	return &c
+	return true
+}
+
+func nodeEqual(a, b *Node) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	if a.Vertical != b.Vertical || a.Ratio != b.Ratio {
+		return false
+	}
+	if !paneLayoutEqual(a.Pane, b.Pane) {
+		return false
+	}
+	return nodeEqual(a.First, b.First) && nodeEqual(a.Second, b.Second)
+}
+
+func paneLayoutEqual(a, b *PaneLayout) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	if a.ID != b.ID || a.SessionID != b.SessionID || a.Kind != b.Kind || a.Named != b.Named {
+		return false
+	}
+	if a.Named && a.Title != b.Title {
+		return false
+	}
+	return true
 }
 
 // restore opens the panes of a saved layout. It leaves out what is broken in it rather than refusing the rest, and returns nothing when nothing is left of it.
@@ -189,7 +217,7 @@ func (l *Layout) restore(s *state.Store) []*state.SessionState {
 			continue
 		}
 		tree := &layout.Tree{Root: root}
-		first := tree.BlockOrder()[0]
+		first := tree.FirstBlockID()
 		win := &state.WindowState{WindowID: tab.ID, Label: tab.Title, Layout: layout.NewWindowLayout(protocol.NewLayerID(), first)}
 		if win.WindowID == "" || seen[win.WindowID] {
 			win.WindowID = protocol.NewWindowID()
@@ -202,7 +230,7 @@ func (l *Layout) restore(s *state.Store) []*state.SessionState {
 				continue
 			}
 			tree := &layout.Tree{Root: root}
-			layer := win.Layout.NewFloatingLayer(protocol.NewLayerID(), tree.BlockOrder()[0], f.Bounds)
+			layer := win.Layout.NewFloatingLayer(protocol.NewLayerID(), tree.FirstBlockID(), f.Bounds)
 			layer.Tree = tree
 			layer.Minimized = f.Minimized
 		}

@@ -833,8 +833,8 @@ func (s *Store) windowFromView(wv protocol.WindowView) *WindowState {
 		ZoomedBlockID:  wv.ZoomedBlockID,
 	}
 	if win.Layout.FocusedBlockID == "" && tiled.Tree != nil {
-		if order := tiled.Tree.BlockOrder(); len(order) > 0 {
-			win.Layout.FocusedBlockID = order[0]
+		if id := tiled.Tree.FirstBlockID(); id != "" {
+			win.Layout.FocusedBlockID = id
 		}
 	}
 	return win
@@ -1431,8 +1431,8 @@ func (s *Store) ActiveBlock() *BlockState {
 		return blk
 	}
 	if win.Layout.Tiled != nil && win.Layout.Tiled.Tree != nil {
-		if order := win.Layout.Tiled.Tree.BlockOrder(); len(order) > 0 {
-			return s.Blocks[order[0]]
+		if id := win.Layout.Tiled.Tree.FirstBlockID(); id != "" {
+			return s.Blocks[id]
 		}
 	}
 	return nil
@@ -1750,20 +1750,24 @@ func (s *Store) WindowStatus(w *WindowState) protocol.ProgramStatus {
 	}
 	best := protocol.ProgramStatus{State: protocol.ProgramStateIdle}
 	bestPrio := 0
-	for _, layer := range w.Layout.AllLayers() {
-		if layer.Tree == nil {
-			continue
+	visit := func(bid string) bool {
+		blk := s.Blocks[bid]
+		if blk == nil {
+			return true
 		}
-		for _, bid := range layer.Tree.BlockOrder() {
-			blk := s.Blocks[bid]
-			if blk == nil {
-				continue
-			}
-			p := statusPriority(blk.Status.State)
-			if p > bestPrio {
-				bestPrio = p
-				best = blk.Status
-			}
+		p := statusPriority(blk.Status.State)
+		if p > bestPrio {
+			bestPrio = p
+			best = blk.Status
+		}
+		return true
+	}
+	if w.Layout.Tiled != nil && w.Layout.Tiled.Tree != nil {
+		w.Layout.Tiled.Tree.ForEachBlock(visit)
+	}
+	for _, layer := range w.Layout.Floating {
+		if layer.Tree != nil {
+			layer.Tree.ForEachBlock(visit)
 		}
 	}
 	return best
@@ -2048,7 +2052,7 @@ func (s *Store) handleBlockExit(id string, code int) {
 				s.closePaneInWindow(sess, w, id)
 				return
 			}
-			if layer.Tree != nil && len(layer.Tree.BlockOrder()) > 1 {
+			if layer.Tree != nil && layer.Tree.HasMultipleBlocks() {
 				s.closePaneInWindow(sess, w, id)
 				return
 			}
@@ -2094,7 +2098,7 @@ func (s *Store) RestartBlock(blockID string) {
 	}
 	// Remote server mode: if multiple panes exist, split & close the exited pane in place;
 	// if sole pane in tab, open a fresh tab with the same label and close the old tab.
-	if len(layer.Tree.BlockOrder()) > 1 {
+	if layer.Tree.HasMultipleBlocks() {
 		win.Layout.FocusedBlockID = blockID
 		s.splitPane(layout.DirRight)
 		s.closePane(blockID)

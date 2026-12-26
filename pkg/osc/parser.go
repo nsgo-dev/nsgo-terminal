@@ -1,6 +1,7 @@
 package osc
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"math"
@@ -88,17 +89,42 @@ func (p *Parser) Feed(data []byte) {
 	if len(data) == 0 {
 		return
 	}
-	var completed []string
+	var first string
+	var hasFirst bool
+	var more []string
 
 	p.mu.Lock()
-	for _, b := range data {
+	i := 0
+	n := len(data)
+	for i < n {
 		switch p.state {
 		case stateGround:
-			if b == 0x1b {
+			idx := bytes.IndexByte(data[i:], 0x1b)
+			if idx < 0 {
+				i = n
+				break
+			}
+			i += idx + 1
+			if i >= n {
 				p.state = stateESC
+				break
+			}
+			next := data[i]
+			if next == ']' {
+				p.buf = p.buf[:0]
+				p.overflow = false
+				p.state = stateOSC
+				i++
+			} else if next == 0x1b {
+				p.state = stateESC
+			} else {
+				// Non-OSC escape sequence (e.g. CSI \x1b[...): stay in ground.
+				i++
 			}
 
 		case stateESC:
+			b := data[i]
+			i++
 			switch b {
 			case ']':
 				p.buf = p.buf[:0]
@@ -111,10 +137,74 @@ func (p *Parser) Feed(data []byte) {
 			}
 
 		case stateOSC:
+			start := i
+			for i < n {
+				b := data[i]
+				if b <= 0x1b && (b == 0x07 || b == 0x1b || b == 0x18 || b == 0x1a) {
+					break
+				}
+				i++
+			}
+			seg := data[start:i]
+
+			// Zero-copy fast path when the full OSC payload fits within the current chunk.
+			if len(p.buf) == 0 && !p.overflow && i < n {
+				term := data[i]
+				if term == 0x07 {
+					if len(seg) > 0 && len(seg) <= MaxBufferSize && wantOSCPayload(seg, &p.cb) {
+						payload := string(seg)
+						if !hasFirst {
+							first, hasFirst = payload, true
+						} else {
+							more = append(more, payload)
+						}
+					}
+					p.state = stateGround
+					i++
+					continue
+				}
+				if term == 0x1b && i+1 < n && data[i+1] == '\\' {
+					if len(seg) > 0 && len(seg) <= MaxBufferSize && wantOSCPayload(seg, &p.cb) {
+						payload := string(seg)
+						if !hasFirst {
+							first, hasFirst = payload, true
+						} else {
+							more = append(more, payload)
+						}
+					}
+					p.state = stateGround
+					i += 2
+					continue
+				}
+				if term == 0x18 || term == 0x1a {
+					p.state = stateGround
+					i++
+					continue
+				}
+			}
+
+			if !p.overflow && len(seg) > 0 {
+				if len(p.buf)+len(seg) <= MaxBufferSize {
+					p.buf = append(p.buf, seg...)
+				} else {
+					p.overflow = true
+					p.buf = p.buf[:0]
+				}
+			}
+
+			if i >= n {
+				break
+			}
+			b := data[i]
+			i++
 			switch b {
 			case 0x07: // BEL terminator
 				if payload, ok := p.takeOSCLocked(); ok {
-					completed = append(completed, payload)
+					if !hasFirst {
+						first, hasFirst = payload, true
+					} else {
+						more = append(more, payload)
+					}
 				}
 				p.state = stateGround
 			case 0x1b: // Potential ST (\x1b\\) or interrupting escape sequence
@@ -123,22 +213,19 @@ func (p *Parser) Feed(data []byte) {
 				p.buf = p.buf[:0]
 				p.overflow = false
 				p.state = stateGround
-			default:
-				if !p.overflow {
-					if len(p.buf) < MaxBufferSize {
-						p.buf = append(p.buf, b)
-					} else {
-						p.overflow = true
-						p.buf = p.buf[:0]
-					}
-				}
 			}
 
 		case stateOSCESC:
+			b := data[i]
+			i++
 			switch b {
 			case '\\': // 7-bit ST terminator
 				if payload, ok := p.takeOSCLocked(); ok {
-					completed = append(completed, payload)
+					if !hasFirst {
+						first, hasFirst = payload, true
+					} else {
+						more = append(more, payload)
+					}
 				}
 				p.state = stateGround
 			case ']': // Unterminated previous OSC interrupted immediately by a new OSC
@@ -157,8 +244,40 @@ func (p *Parser) Feed(data []byte) {
 	}
 	p.mu.Unlock()
 
-	for _, payload := range completed {
-		p.dispatch(payload)
+	if hasFirst {
+		p.dispatch(first)
+		for _, payload := range more {
+			p.dispatch(payload)
+		}
+	}
+}
+
+func wantOSCPayload(raw []byte, cb *Callbacks) bool {
+	semi := bytes.IndexByte(raw, ';')
+	if semi <= 0 {
+		return false
+	}
+	switch string(raw[:semi]) {
+	case "0", "2":
+		return cb.OnTitle != nil
+	case "7":
+		return cb.OnDir != nil
+	case "9":
+		return cb.OnProgress != nil || cb.OnStatus != nil || cb.OnNotification != nil
+	case "26":
+		return cb.OnAgentProtocol != nil
+	case "52":
+		return cb.OnClipboard != nil
+	case "99", "777":
+		return cb.OnNotification != nil
+	case "7501":
+		return cb.OnStatus != nil
+	case "7502":
+		return cb.OnShellPID != nil
+	case "7577":
+		return cb.OnResume != nil
+	default:
+		return false
 	}
 }
 
@@ -175,7 +294,8 @@ func (p *Parser) takeOSCLocked() (string, bool) {
 		p.buf = p.buf[:0]
 		return "", false
 	}
-	if len(p.buf) == 0 {
+	if len(p.buf) == 0 || !wantOSCPayload(p.buf, &p.cb) {
+		p.buf = p.buf[:0]
 		return "", false
 	}
 	payload := string(p.buf)
@@ -232,17 +352,20 @@ func (p *Parser) handleOSC7502(body string) {
 	if p.cb.OnShellPID == nil {
 		return
 	}
-	for _, part := range strings.Split(body, ";") {
+	for rest := body; ; {
+		part, after, hasSemi := strings.Cut(rest, ";")
 		part = strings.TrimSpace(part)
-		k, v, ok := strings.Cut(part, "=")
-		if !ok {
-			continue
-		}
-		if strings.EqualFold(strings.TrimSpace(k), "pid") {
-			if pid, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && pid > 0 {
-				p.cb.OnShellPID(pid)
+		if k, v, ok := strings.Cut(part, "="); ok {
+			if strings.EqualFold(strings.TrimSpace(k), "pid") {
+				if pid, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && pid > 0 {
+					p.cb.OnShellPID(pid)
+				}
 			}
 		}
+		if !hasSemi {
+			break
+		}
+		rest = after
 	}
 }
 
@@ -252,14 +375,16 @@ func parseOSC7Dir(body string) string {
 	if body == "" {
 		return ""
 	}
-	lower := strings.ToLower(body)
-	if strings.HasPrefix(lower, "file://") {
+	if len(body) >= len("file://") && strings.EqualFold(body[:len("file://")], "file://") {
 		rest := body[len("file://"):]
 		slash := strings.IndexByte(rest, '/')
 		if slash < 0 {
 			return ""
 		}
 		rawPath := rest[slash:]
+		if strings.IndexByte(rawPath, '%') < 0 {
+			return rawPath
+		}
 		if unescaped, err := url.PathUnescape(rawPath); err == nil {
 			return unescaped
 		}
@@ -291,26 +416,29 @@ func (p *Parser) handleOSC9(body string) {
 }
 
 func parseOSC9Progress(body string, now time.Time) (protocol.ProgramStatus, bool) {
-	if body != "4" && !strings.HasPrefix(body, "4;") {
+	if !strings.HasPrefix(body, "4;") {
 		return protocol.ProgramStatus{}, false
 	}
-	parts := strings.Split(body, ";")
-	if len(parts) < 2 {
-		return protocol.ProgramStatus{}, false
-	}
-	stateNum, err := strconv.Atoi(strings.TrimSpace(parts[1]))
+	stateStr, progRest, hasProg := strings.Cut(body[2:], ";")
+	stateNum, err := strconv.Atoi(strings.TrimSpace(stateStr))
 	if err != nil || stateNum < 0 || stateNum > 4 {
 		return protocol.ProgramStatus{}, false
 	}
 
 	var prog *float64
-	if len(parts) >= 3 && strings.TrimSpace(parts[2]) != "" {
-		v, err := strconv.ParseFloat(strings.TrimSpace(parts[2]), 64)
-		if err != nil || math.IsNaN(v) || v < 0 || v > 100 {
-			return protocol.ProgramStatus{}, false
+	if hasProg {
+		if semi := strings.IndexByte(progRest, ';'); semi >= 0 {
+			progRest = progRest[:semi]
 		}
-		norm := v / 100.0
-		prog = &norm
+		progRest = strings.TrimSpace(progRest)
+		if progRest != "" {
+			v, err := strconv.ParseFloat(progRest, 64)
+			if err != nil || math.IsNaN(v) || v < 0 || v > 100 {
+				return protocol.ProgramStatus{}, false
+			}
+			norm := v / 100.0
+			prog = &norm
+		}
 	}
 
 	status := protocol.ProgramStatus{
@@ -339,22 +467,36 @@ func (p *Parser) handleOSC777(body string) {
 	if p.cb.OnNotification == nil {
 		return
 	}
-	parts := strings.SplitN(body, ";", 3)
-	if len(parts) < 2 || !strings.EqualFold(strings.TrimSpace(parts[0]), "notify") {
+	verb, rest, ok := strings.Cut(body, ";")
+	if !ok || !strings.EqualFold(strings.TrimSpace(verb), "notify") {
 		return
 	}
-	notif := protocol.TerminalNotification{
-		Title:     parts[1],
+	title, msgBody, _ := strings.Cut(rest, ";")
+	p.cb.OnNotification(protocol.TerminalNotification{
+		Title:     title,
+		Body:      msgBody,
 		Timestamp: p.now(),
-	}
-	if len(parts) >= 3 {
-		notif.Body = parts[2]
-	}
-	p.cb.OnNotification(notif)
+	})
 }
 
 func normalizeProgramState(raw string) (string, bool) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
+	s := strings.TrimSpace(raw)
+	switch s {
+	case "idle", "clear", "none":
+		return protocol.ProgramStateIdle, true
+	case "working", "running", "busy", "in_progress":
+		return protocol.ProgramStateWorking, true
+	case "blocked", "waiting", "paused", "attention":
+		return protocol.ProgramStateBlocked, true
+	case "error", "failed", "fail":
+		return protocol.ProgramStateError, true
+	case "done", "completed", "complete", "success":
+		return protocol.ProgramStateDone, true
+	}
+	if !hasUpperASCII(s) {
+		return "", false
+	}
+	switch strings.ToLower(s) {
 	case "idle", "clear", "none":
 		return protocol.ProgramStateIdle, true
 	case "working", "running", "busy", "in_progress":
@@ -368,6 +510,15 @@ func normalizeProgramState(raw string) (string, bool) {
 	default:
 		return "", false
 	}
+}
+
+func hasUpperASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 'A' && s[i] <= 'Z' {
+			return true
+		}
+	}
+	return false
 }
 
 func parseProgressValue(raw string) (*float64, bool) {
@@ -473,9 +624,12 @@ func (p *Parser) handleOSC7501(body string) {
 	p.cb.OnStatus(status)
 }
 
+func hasPrefixFold(s, prefix string) bool {
+	return len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix)
+}
+
 func detectStatusKVSep(trimmed string, hasSemi bool) byte {
-	lower := strings.ToLower(trimmed)
-	if strings.HasPrefix(lower, "state=") || strings.HasPrefix(lower, "status=") {
+	if hasPrefixFold(trimmed, "state=") || hasPrefixFold(trimmed, "status=") {
 		if idx := strings.IndexAny(trimmed, ";,:"); idx >= 0 {
 			return trimmed[idx]
 		}
@@ -484,55 +638,68 @@ func detectStatusKVSep(trimmed string, hasSemi bool) byte {
 	if hasSemi {
 		return ';'
 	}
-	if strings.ContainsRune(trimmed, ',') {
+	if strings.IndexByte(trimmed, ',') >= 0 {
 		return ','
 	}
-	if strings.ContainsRune(trimmed, ':') {
+	if strings.IndexByte(trimmed, ':') >= 0 {
 		return ':'
 	}
 	return ';'
 }
 
 func applyStatusKV(status *protocol.ProgramStatus, s string, sep byte) bool {
-	parts := strings.Split(s, string(sep))
 	matched := 0
-	for _, part := range parts {
+	for rest := s; ; {
+		var part string
+		idx := strings.IndexByte(rest, sep)
+		if idx >= 0 {
+			part = rest[:idx]
+			rest = rest[idx+1:]
+		} else {
+			part = rest
+		}
 		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
-		k, v, ok := strings.Cut(part, "=")
-		if !ok {
-			return false
-		}
-		switch strings.ToLower(strings.TrimSpace(k)) {
-		case "state", "status":
-			if st, valid := normalizeProgramState(v); valid {
-				status.State = st
-				matched++
+		if part != "" {
+			k, v, ok := strings.Cut(part, "=")
+			if !ok {
+				return false
 			}
-		case "app":
-			status.App = strings.TrimSpace(v)
-			matched++
-		case "kind":
-			if status.Message == "" {
+			k = strings.TrimSpace(k)
+			if hasUpperASCII(k) {
+				k = strings.ToLower(k)
+			}
+			switch k {
+			case "state", "status":
+				if st, valid := normalizeProgramState(v); valid {
+					status.State = st
+					matched++
+				}
+			case "app":
+				status.App = strings.TrimSpace(v)
+				matched++
+			case "kind":
+				if status.Message == "" {
+					status.Message = strings.TrimSpace(v)
+				}
+				matched++
+			case "id":
+				status.ID = strings.TrimSpace(v)
+				matched++
+			case "label":
+				status.Label = strings.TrimSpace(v)
+				matched++
+			case "message", "msg":
 				status.Message = strings.TrimSpace(v)
-			}
-			matched++
-		case "id":
-			status.ID = strings.TrimSpace(v)
-			matched++
-		case "label":
-			status.Label = strings.TrimSpace(v)
-			matched++
-		case "message", "msg":
-			status.Message = strings.TrimSpace(v)
-			matched++
-		case "progress", "pct":
-			if pv, valid := parseProgressValue(v); valid {
-				status.Progress = pv
 				matched++
+			case "progress", "pct":
+				if pv, valid := parseProgressValue(v); valid {
+					status.Progress = pv
+					matched++
+				}
 			}
+		}
+		if idx < 0 {
+			break
 		}
 	}
 	return matched > 0
@@ -702,25 +869,28 @@ func (p *Parser) handleOSC99(body string) {
 	part := "title"
 	b64 := false
 
-	for _, kv := range strings.Split(meta, ":") {
-		k, v, ok := strings.Cut(kv, "=")
-		if !ok {
-			continue
-		}
-		switch k {
-		case "i":
-			if v != "" {
-				id = v
+	for rest := meta; ; {
+		kv, after, hasColon := strings.Cut(rest, ":")
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			switch k {
+			case "i":
+				if v != "" {
+					id = v
+				}
+			case "d":
+				done = v != "0"
+			case "p":
+				if v != "" {
+					part = v
+				}
+			case "e":
+				b64 = v == "1"
 			}
-		case "d":
-			done = v != "0"
-		case "p":
-			if v != "" {
-				part = v
-			}
-		case "e":
-			b64 = v == "1"
 		}
+		if !hasColon {
+			break
+		}
+		rest = after
 	}
 	if b64 && payload != "" {
 		if dec, err := base64.StdEncoding.DecodeString(payload); err == nil {
@@ -770,46 +940,61 @@ func (p *Parser) handleOSC26(body string) {
 	}
 	var ev AgentProtocolEvent
 	matched := false
-	for _, field := range strings.Split(body, ";") {
+	for rest := body; ; {
+		field, after, hasSemi := strings.Cut(rest, ";")
 		field = strings.TrimSpace(field)
-		if field == "" {
-			continue
-		}
-		k, v, ok := strings.Cut(field, "=")
-		if !ok {
-			if ev.State == "" {
-				ev.State = strings.ToLower(field)
-				matched = true
-			}
-			continue
-		}
-		k = strings.ToLower(strings.TrimSpace(k))
-		v = strings.TrimSpace(v)
-		switch k {
-		case "agent", "name", "provider", "kind":
-			ev.Agent = v
-			matched = true
-		case "state", "status":
-			ev.State = strings.ToLower(v)
-			matched = true
-		case "session", "session_id", "session-id":
-			ev.SessionID = v
-			matched = true
-		case "message", "msg", "title", "detail":
-			ev.Message = v
-			matched = true
-		case "progress":
-			if n, err := strconv.Atoi(v); err == nil {
-				if n < 0 {
-					n = 0
+		if field != "" {
+			k, v, ok := strings.Cut(field, "=")
+			if !ok {
+				if ev.State == "" {
+					if hasUpperASCII(field) {
+						ev.State = strings.ToLower(field)
+					} else {
+						ev.State = field
+					}
+					matched = true
 				}
-				if n > 100 {
-					n = 100
+			} else {
+				k = strings.TrimSpace(k)
+				if hasUpperASCII(k) {
+					k = strings.ToLower(k)
 				}
-				ev.Progress = n
-				matched = true
+				v = strings.TrimSpace(v)
+				switch k {
+				case "agent", "name", "provider", "kind":
+					ev.Agent = v
+					matched = true
+				case "state", "status":
+					if hasUpperASCII(v) {
+						ev.State = strings.ToLower(v)
+					} else {
+						ev.State = v
+					}
+					matched = true
+				case "session", "session_id", "session-id":
+					ev.SessionID = v
+					matched = true
+				case "message", "msg", "title", "detail":
+					ev.Message = v
+					matched = true
+				case "progress":
+					if n, err := strconv.Atoi(v); err == nil {
+						if n < 0 {
+							n = 0
+						}
+						if n > 100 {
+							n = 100
+						}
+						ev.Progress = n
+						matched = true
+					}
+				}
 			}
 		}
+		if !hasSemi {
+			break
+		}
+		rest = after
 	}
 	if matched {
 		p.cb.OnAgentProtocol(ev)

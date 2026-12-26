@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"cmp"
 	"strings"
 	"sync"
@@ -501,28 +502,36 @@ func (d *Detector) FeedOutput(raw []byte) {
 		d.mu.Unlock()
 		return
 	}
-	d.appendStrippedLocked(raw)
-	window := string(d.recentBuf)
+	changed := d.appendStrippedLocked(raw)
 
 	if !d.hasAgent {
-		if info, ok := IdentifyFromText(window); ok {
+		if !changed || len(d.recentBuf) == 0 {
+			d.mu.Unlock()
+			return
+		}
+		var lowerArr [maxRecentBytes]byte
+		lower := lowerASCIIBuf(lowerArr[:], d.recentBuf)
+		if info, ok := identifyFromLowerBytes(lower); ok {
 			d.activeAgent = info
 			d.hasAgent = true
+		} else {
+			d.mu.Unlock()
+			return
 		}
 	}
 
 	now := d.now()
-	if !d.hasAgent || now.Before(d.explicitUntil) {
+	if now.Before(d.explicitUntil) {
 		d.mu.Unlock()
 		return
 	}
 
 	// Inspect the tail of recent plain text (last ~600 bytes) for live state cues.
-	tail := window
+	tail := d.recentBuf
 	if len(tail) > 600 {
 		tail = tail[len(tail)-600:]
 	}
-	nextState, msg := classifyAgentOutput(d.activeAgent.Kind, tail, d.status.State)
+	nextState, msg := classifyAgentOutputBytes(d.activeAgent.Kind, tail, d.status.State)
 	if nextState == "" {
 		d.mu.Unlock()
 		return
@@ -580,42 +589,116 @@ const (
 	ansiOSCESC
 )
 
-func (d *Detector) appendStrippedLocked(raw []byte) {
-	for _, b := range raw {
+func lowerASCIIBuf(dst, src []byte) []byte {
+	n := min(len(dst), len(src))
+	dst = dst[:n]
+	for i := 0; i < n; i++ {
+		c := src[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		dst[i] = c
+	}
+	return dst
+}
+
+func (d *Detector) compactRecentLocked() {
+	if len(d.recentBuf) <= maxRecentBytes {
+		return
+	}
+	trim := len(d.recentBuf) - maxRecentBytes
+	// Avoid splitting a multi-byte UTF-8 rune.
+	for trim < len(d.recentBuf) && !utf8.RuneStart(d.recentBuf[trim]) {
+		trim++
+	}
+	d.recentBuf = append(d.recentBuf[:0], d.recentBuf[trim:]...)
+}
+
+func (d *Detector) appendStrippedLocked(raw []byte) bool {
+	appended := false
+	i := 0
+	n := len(raw)
+	for i < n {
 		switch d.ansiState {
 		case ansiGround:
+			start := i
+			for i < n && raw[i] >= 0x20 {
+				i++
+			}
+			if i > start {
+				seg := raw[start:i]
+				appended = true
+				if len(seg) >= maxRecentBytes {
+					trim := len(seg) - maxRecentBytes
+					for trim < len(seg) && !utf8.RuneStart(seg[trim]) {
+						trim++
+					}
+					d.recentBuf = append(d.recentBuf[:0], seg[trim:]...)
+				} else {
+					if len(d.recentBuf)+len(seg) > maxRecentBytes*2 {
+						d.compactRecentLocked()
+					}
+					d.recentBuf = append(d.recentBuf, seg...)
+				}
+			}
+			if i >= n {
+				break
+			}
+			b := raw[i]
+			i++
 			if b == 0x1b {
 				d.ansiState = ansiESC
 			} else if b == '\n' || b == '\r' {
 				if len(d.recentBuf) == 0 || d.recentBuf[len(d.recentBuf)-1] != '\n' {
+					if len(d.recentBuf) >= maxRecentBytes*2 {
+						d.compactRecentLocked()
+					}
 					d.recentBuf = append(d.recentBuf, '\n')
+					appended = true
 				}
-			} else if b >= 0x20 || b == '\t' {
-				d.recentBuf = append(d.recentBuf, b)
+			} else if b == '\t' {
+				if len(d.recentBuf) >= maxRecentBytes*2 {
+					d.compactRecentLocked()
+				}
+				d.recentBuf = append(d.recentBuf, '\t')
+				appended = true
 			}
 		case ansiESC:
+			b := raw[i]
+			i++
 			switch b {
 			case '[':
 				d.ansiState = ansiCSI
 			case ']':
 				d.ansiState = ansiOSC
-			case '(', ')', '*', '+':
-				// Character set designation; consume next byte via CSI-like reset on ground.
-				d.ansiState = ansiGround
 			default:
 				d.ansiState = ansiGround
 			}
 		case ansiCSI:
-			if b >= 0x40 && b <= 0x7e {
-				d.ansiState = ansiGround
+			for i < n {
+				b := raw[i]
+				i++
+				if b >= 0x40 && b <= 0x7e {
+					d.ansiState = ansiGround
+					break
+				}
 			}
 		case ansiOSC:
-			if b == 0x07 {
-				d.ansiState = ansiGround
-			} else if b == 0x1b {
-				d.ansiState = ansiOSCESC
+			for i < n {
+				b := raw[i]
+				i++
+				if b == 0x07 {
+					d.ansiState = ansiGround
+					break
+				}
+				if b == 0x1b {
+					d.ansiState = ansiOSCESC
+					break
+				}
 			}
 		case ansiOSCESC:
+			b := raw[i]
+			i++
 			if b == '\\' {
 				d.ansiState = ansiGround
 			} else if b == ']' {
@@ -625,104 +708,148 @@ func (d *Detector) appendStrippedLocked(raw []byte) {
 			}
 		}
 	}
-	if len(d.recentBuf) > maxRecentBytes {
-		trim := len(d.recentBuf) - maxRecentBytes
-		// Avoid splitting a multi-byte UTF-8 rune.
-		for trim < len(d.recentBuf) && !utf8.RuneStart(d.recentBuf[trim]) {
-			trim++
-		}
-		d.recentBuf = append(d.recentBuf[:0], d.recentBuf[trim:]...)
-	}
+	d.compactRecentLocked()
+	return appended
 }
 
-// classifyAgentOutput inspects the most recent plain-text terminal tail for
-// high-precision approval, working, error, and turn-complete signals.
-func classifyAgentOutput(kind Kind, tail, curState string) (string, string) {
-	lines := strings.Split(tail, "\n")
-	// Scan from newest non-empty lines backwards (top 8 lines capture live footer/prompts).
-	var recent []string
-	for i := len(lines) - 1; i >= 0 && len(recent) < 8; i-- {
-		ln := strings.TrimSpace(lines[i])
-		if ln != "" {
-			recent = append(recent, ln)
-		}
+var (
+	blockedNeedles = [][]byte{
+		[]byte("do you want to proceed"),
+		[]byte("allow once"),
+		[]byte("allow for this session"),
+		[]byte("yes, allow"),
+		[]byte("allow this tool"),
+		[]byte("would you like to run"),
+		[]byte("approve command"),
+		[]byte("allow execution"),
+		[]byte("permission required"),
+		[]byte("waiting for confirmation"),
+		[]byte("apply this change?"),
+		[]byte("run shell command?"),
+		[]byte("(y)es/(n)o"),
+		[]byte("press enter to confirm"),
+		[]byte("continue? [y/n]"),
 	}
-	if len(recent) == 0 {
+	workingNeedles = [][]byte{
+		[]byte("esc to interrupt"),
+		[]byte("esc to cancel"),
+		[]byte("esc interrupt"),
+		[]byte("ctrl+c to cancel"),
+		[]byte("working ("),
+		[]byte("thinking…"),
+		[]byte("thinking..."),
+		[]byte("generating…"),
+		[]byte("generating..."),
+		[]byte("compacting conversation"),
+	}
+	errorNeedles = [][]byte{
+		[]byte("apierror"),
+		[]byte("rate limit exceeded"),
+		[]byte("overloadederror"),
+		[]byte("authentication failed"),
+		[]byte("invalid api key"),
+		[]byte("quota exceeded"),
+	}
+	doneNeedles = [][]byte{
+		[]byte("total cost:"),
+		[]byte("applied edit to"),
+		[]byte("what can i help"),
+		[]byte("type your message"),
+	}
+	litPromptHeavy   = []byte("❯")
+	litPromptHeavySp = []byte("❯ ")
+	litPromptAngle   = []byte("›")
+	litPromptAngleSp = []byte("› ")
+	litPromptGT      = []byte(">")
+	litPromptGTSp    = []byte("> ")
+)
+
+// classifyAgentOutputBytes inspects the most recent plain-text terminal tail for
+// high-precision approval, working, error, and turn-complete signals without heap allocations.
+func classifyAgentOutputBytes(kind Kind, tail []byte, curState string) (string, string) {
+	// Scan from newest non-empty lines backwards (top 8 lines capture live footer/prompts).
+	var recent [8][]byte
+	recentCount := 0
+	for end := len(tail); end >= 0 && recentCount < 8; {
+		nl := bytes.LastIndexByte(tail[:end], '\n')
+		ln := bytes.TrimSpace(tail[nl+1 : end])
+		if len(ln) > 0 {
+			recent[recentCount] = ln
+			recentCount++
+		}
+		if nl < 0 {
+			break
+		}
+		end = nl
+	}
+	if recentCount == 0 {
 		return "", ""
 	}
-	joined := strings.ToLower(strings.Join(recent, "\n"))
+
+	var joinedArr [616]byte
+	jLen := 0
+	for i := 0; i < recentCount; i++ {
+		if i > 0 && jLen < len(joinedArr) {
+			joinedArr[jLen] = '\n'
+			jLen++
+		}
+		ln := recent[i]
+		for k := 0; k < len(ln) && jLen < len(joinedArr); k++ {
+			c := ln[k]
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			joinedArr[jLen] = c
+			jLen++
+		}
+	}
+	joined := joinedArr[:jLen]
 
 	// 1. Blocked / waiting for explicit user approval (highest priority).
-	switch {
-	case containsAny(joined,
-		"do you want to proceed",
-		"allow once",
-		"allow for this session",
-		"yes, allow",
-		"allow this tool",
-		"would you like to run",
-		"approve command",
-		"allow execution",
-		"permission required",
-		"waiting for confirmation",
-		"apply this change?",
-		"run shell command?",
-		"(y)es/(n)o",
-		"press enter to confirm",
-		"continue? [y/n]",
-	):
+	if bytesContainsAny(joined, blockedNeedles) {
 		return protocol.ProgramStateBlocked, "Approval needed"
 	}
 
 	// 2. Working / actively executing or thinking.
-	switch {
-	case containsAny(joined,
-		"esc to interrupt",
-		"esc to cancel",
-		"esc interrupt",
-		"ctrl+c to cancel",
-		"working (",
-		"thinking…",
-		"thinking...",
-		"generating…",
-		"generating...",
-		"compacting conversation",
-	):
+	if bytesContainsAny(joined, workingNeedles) {
 		return protocol.ProgramStateWorking, ""
 	}
 	// Check for active spinner glyph at the start of the newest lines.
-	for i := 0; i < len(recent) && i < 3; i++ {
-		r, _ := utf8.DecodeRuneInString(recent[i])
+	for i := 0; i < recentCount && i < 3; i++ {
+		r, _ := utf8.DecodeRune(recent[i])
 		if isSpinnerRune(r) {
 			return protocol.ProgramStateWorking, ""
 		}
 	}
 
 	// 3. Explicit API / rate-limit / runtime failure.
-	if containsAny(joined,
-		"apierror",
-		"rate limit exceeded",
-		"overloadederror",
-		"authentication failed",
-		"invalid api key",
-		"quota exceeded",
-	) {
+	if bytesContainsAny(joined, errorNeedles) {
 		return protocol.ProgramStateError, "Agent error"
 	}
 
 	// 4. Turn-complete / idle prompt transition (only when previously working).
 	if curState == protocol.ProgramStateWorking {
 		newest := recent[0]
-		if newest == "❯" || newest == "›" || strings.HasPrefix(newest, "❯ ") || strings.HasPrefix(newest, "› ") ||
-			containsAny(joined, "total cost:", "applied edit to", "what can i help", "type your message") {
+		if bytes.Equal(newest, litPromptHeavy) || bytes.Equal(newest, litPromptAngle) ||
+			bytes.HasPrefix(newest, litPromptHeavySp) || bytes.HasPrefix(newest, litPromptAngleSp) ||
+			bytesContainsAny(joined, doneNeedles) {
 			return protocol.ProgramStateDone, ""
 		}
-		if kind == KindAider && (newest == ">" || strings.HasPrefix(newest, "> ")) {
+		if kind == KindAider && (bytes.Equal(newest, litPromptGT) || bytes.HasPrefix(newest, litPromptGTSp)) {
 			return protocol.ProgramStateDone, ""
 		}
 	}
 
 	return "", ""
+}
+
+func bytesContainsAny(s []byte, needles [][]byte) bool {
+	for _, n := range needles {
+		if bytes.Contains(s, n) {
+			return true
+		}
+	}
+	return false
 }
 
 func containsAny(s string, needles ...string) bool {
