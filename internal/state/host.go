@@ -65,7 +65,9 @@ type Embedding struct {
 	OnExit          func(*BlockState)
 	OnNotification  func(blk *BlockState, title, body string)
 	OnBell          func(*BlockState)
-	OnOpenLink      func(terminal.Link) bool
+	// BeforeClose tells whether the panes the user closes may close now. If not, close closes them later. Every pane may when it is nil.
+	BeforeClose func(blks []*BlockState, close func()) bool
+	OnOpenLink  func(terminal.Link) bool
 }
 
 // BlockSpec describes a pane to open.
@@ -470,6 +472,67 @@ func (s *Store) CloseBlock(blockID string) {
 		}
 	}
 }
+
+// askBeforePaneCloses closes a pane of the active tab, the focused one for an empty ID, once the host app lets it.
+func (s *Store) askBeforePaneCloses(blockID string) {
+	win := s.ActiveWindow()
+	if win == nil || win.Layout == nil {
+		return
+	}
+	if blockID == "" {
+		blockID = win.Layout.FocusedBlockID
+	}
+	if win.Layout.FindLayer(blockID) != nil {
+		s.askBeforeClose([]string{blockID}, func() { s.CloseBlock(blockID) })
+	}
+}
+
+// askBeforeTabCloses closes a tab of the active session once the host app lets all of its panes go.
+func (s *Store) askBeforeTabCloses(windowID string) {
+	sess := s.ActiveSession()
+	if sess == nil {
+		return
+	}
+	for _, w := range sess.Windows {
+		if w.WindowID != windowID {
+			continue
+		}
+		var ids []string
+		if w.Layout != nil {
+			for _, layer := range w.Layout.AllLayers() {
+				if layer.Tree != nil {
+					ids = append(ids, layer.Tree.BlockOrder()...)
+				}
+			}
+		}
+		s.askBeforeClose(ids, func() { s.closeTabInSession(sess, windowID) })
+		return
+	}
+}
+
+// askBeforeClose runs do once the host app lets the panes go, which may be never. do closes nothing twice.
+func (s *Store) askBeforeClose(ids []string, do func()) {
+	if e := s.opts.Embed; e != nil && e.BeforeClose != nil {
+		var blks []*BlockState
+		for _, id := range ids {
+			if blk := s.Blocks[id]; blk != nil {
+				blks = append(blks, blk)
+			}
+		}
+		later := func() {
+			if !s.Closed() {
+				do()
+			}
+		}
+		if len(blks) > 0 && !e.BeforeClose(blks, later) {
+			return
+		}
+	}
+	do()
+}
+
+// CloseTab closes a tab of the active session without asking the host app.
+func (s *Store) CloseTab(windowID string) { s.closeTab(windowID) }
 
 // WindowTitle is the name of a tab: the one it was given, else that of its focused pane.
 func (s *Store) WindowTitle(w *WindowState) string {

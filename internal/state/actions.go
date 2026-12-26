@@ -135,7 +135,7 @@ func (s *Store) Dispatch(action string, args map[string]any) {
 				id = w.WindowID
 			}
 		}
-		s.closeTab(id)
+		s.askBeforeTabCloses(id)
 
 	case "client.tab.close_others":
 		s.closeOtherTabs()
@@ -281,7 +281,7 @@ func (s *Store) Dispatch(action string, args map[string]any) {
 		s.toggleZoom(strArg(args, "block_id", ""))
 
 	case "pane.close":
-		s.closePane(strArg(args, "block_id", ""))
+		s.askBeforePaneCloses(strArg(args, "block_id", ""))
 
 	case "pane.close_others":
 		s.closeOtherPanes()
