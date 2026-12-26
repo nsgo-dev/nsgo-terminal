@@ -186,23 +186,23 @@ type Store struct {
 	unsubEv func()
 
 	// Core reactive signals
-	Rev              *core.Signal[uint64]
-	StatusRev        *core.Signal[uint64]
-	KeymapRev        *core.Signal[uint64]
-	ActiveSessionID  *core.Signal[string]
-	SidebarOpen      *core.Signal[bool]
-	SidebarWidth     *core.Signal[float64]
-	SidebarTab       *core.Signal[SidebarTab]
-	ActivitySort     *core.Signal[ActivitySort]
-	SidebarFilter    *core.Signal[string]
-	PaletteOpen      *core.Signal[bool]
-	SettingsOpen     *core.Signal[bool]
-	SettingsCategory *core.Signal[SettingsCategory]
-	ActiveMode       *core.Signal[string]
-	PendingChord     *core.Signal[[]string]
-	KeyHints         *core.Signal[[]config.KeyHint]
-	ToastMessage     *core.Signal[string]
-	Settings         *core.Signal[Settings]
+	Rev               *core.Signal[uint64]
+	StatusRev         *core.Signal[uint64]
+	KeymapRev         *core.Signal[uint64]
+	ActiveSessionID   *core.Signal[string]
+	SidebarOpen       *core.Signal[bool]
+	SidebarWidth      *core.Signal[float64]
+	SidebarTab        *core.Signal[SidebarTab]
+	ActivitySort      *core.Signal[ActivitySort]
+	SidebarFilter     *core.Signal[string]
+	PaletteOpen       *core.Signal[bool]
+	SettingsOpen      *core.Signal[bool]
+	SettingsCategory  *core.Signal[SettingsCategory]
+	ActiveMode        *core.Signal[string]
+	PendingChord      *core.Signal[[]string]
+	KeyHints          *core.Signal[[]config.KeyHint]
+	ToastMessage      *core.Signal[string]
+	Settings          *core.Signal[Settings]
 	ConnectedHostID   *core.Signal[string]
 	ConnectedHostName *core.Signal[string]
 	ConnectionStatus  *core.Signal[string]
@@ -239,20 +239,20 @@ type Store struct {
 	FocusHistory      []string
 
 	// Config & Keymap engine
-	configMgr         *config.Manager
-	matcher           *config.Matcher
-	persistedHosts    *core.Persisted[[]SavedPairedHost]
-	persistedSnippets *core.Persisted[[]Snippet]
-	persistedSettings *core.Persisted[PersistedSettings]
-	paletteMemo       *core.Memo[theme.ChromePalette]
-	stringsMemo       *core.Memo[i18n.Strings]
-	pairCancel        context.CancelFunc
-	reconnectCancel   context.CancelFunc
-	lastRemoteAddr    string
-	lastRemoteToken   string
-	lastRemoteName    string
-	remoteSyncMu      sync.Mutex
-	remoteSyncPending bool
+	configMgr          *config.Manager
+	matcher            *config.Matcher
+	persistedHosts     *core.Persisted[[]SavedPairedHost]
+	persistedSnippets  *core.Persisted[[]Snippet]
+	persistedSettings  *core.Persisted[PersistedSettings]
+	paletteMemo        *core.Memo[theme.ChromePalette]
+	stringsMemo        *core.Memo[i18n.Strings]
+	pairCancel         context.CancelFunc
+	reconnectCancel    context.CancelFunc
+	lastRemoteAddr     string
+	lastRemoteToken    string
+	lastRemoteName     string
+	remoteSyncMu       sync.Mutex
+	remoteSyncPending  bool
 	inFlightSyncs      atomic.Int32
 	syncEpoch          atomic.Uint64
 	allowRemoteControl atomic.Bool
@@ -263,10 +263,10 @@ type Store struct {
 	blockSeq   int
 	toastSeq   uint64
 
-	opening   *BlockState // the block whose terminal the backend is opening
-	nextSpec  *BlockSpec  // what the next pane shows, from OpenWith
-	keyboard  string      // the pane whose terminal has the keyboard focus
-	opened    string      // the pane OpenWith opened
+	opening  *BlockState // the block whose terminal the backend is opening
+	nextSpec *BlockSpec  // what the next pane shows, from OpenWith
+	keyboard string      // the pane whose terminal has the keyboard focus
+	opened   string      // the pane OpenWith opened
 
 	autoFocus bool // panes of an embedded Store take the focus as they mount
 	hadFocus  bool // an embedded Store had the focus before a change of this turn, which may mount its panes anew
@@ -561,6 +561,9 @@ func (s *Store) initBackend() {
 			if s.bootstrapFromRemote(cb) {
 				return
 			}
+		} else {
+			// What opens instead looks just like the server's shell.
+			s.notifyFor(fmt.Sprintf("Not connected to %s: %v", s.opts.ServerAddr, err), 15*time.Second)
 		}
 	}
 	s.useBackend(s.newLocalBackend(s.opts.DemoMode), "local")
@@ -1190,7 +1193,9 @@ func (s *Store) handleRemoteEvent(ev protocol.Event) {
 		}
 	case "block.title_changed", "terminal.title":
 		if blk := s.Blocks[ev.BlockID]; blk != nil {
-			var payload struct{ Title string `json:"title"` }
+			var payload struct {
+				Title string `json:"title"`
+			}
 			if err := json.Unmarshal(ev.Data, &payload); err == nil && payload.Title != "" && blk.Title != payload.Title {
 				blk.Title = payload.Title
 				s.bumpStatus()
@@ -1198,7 +1203,9 @@ func (s *Store) handleRemoteEvent(ev protocol.Event) {
 		}
 	case "block.pwd_changed", "terminal.pwd":
 		if blk := s.Blocks[ev.BlockID]; blk != nil {
-			var payload struct{ Pwd string `json:"pwd"` }
+			var payload struct {
+				Pwd string `json:"pwd"`
+			}
 			if err := json.Unmarshal(ev.Data, &payload); err == nil && payload.Pwd != "" && blk.Pwd != payload.Pwd {
 				blk.Pwd = payload.Pwd
 				s.bumpStatus()
@@ -1367,12 +1374,14 @@ func (s *Store) bumpStatus() {
 func (s *Store) BumpStatus() { s.bumpStatus() }
 
 // Notify shows a brief non-intrusive toast message.
-func (s *Store) Notify(msg string) {
+func (s *Store) Notify(msg string) { s.notifyFor(msg, 2400*time.Millisecond) }
+
+func (s *Store) notifyFor(msg string, visible time.Duration) {
 	s.toastSeq++
 	seq := s.toastSeq
 	s.ToastMessage.Set(msg)
 	go func() {
-		time.Sleep(2400 * time.Millisecond)
+		time.Sleep(visible)
 		s.post(func() {
 			if s.toastSeq == seq {
 				s.ToastMessage.Set("")

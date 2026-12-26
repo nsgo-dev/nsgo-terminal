@@ -95,10 +95,14 @@ func (s *runState) parseServerRunOpts(args []string) (ServerRunOptions, error) {
 	parsed, err := s.parseCommandFlags(args, []flagDef{
 		{name: "tcp", kind: flagString, onString: func(v string) { opts.TCPAddr = v }},
 		{name: "ws", kind: flagString, onString: func(v string) { opts.WSAddr = v }},
+		{name: "allow-origin", kind: flagStringSlice, onSlice: func(v string) { opts.AllowedOrigins = append(opts.AllowedOrigins, v) }},
 		{name: "config", kind: flagString, onString: func(v string) { opts.ConfigPath = v }},
 	})
 	if err != nil {
 		return opts, err
+	}
+	if len(opts.AllowedOrigins) == 0 {
+		opts.AllowedOrigins = SplitOrigins(s.getenv("WEFT_ALLOW_ORIGIN"))
 	}
 	if s.global.Socket != "" {
 		opts.SocketPath = s.global.Socket
@@ -111,6 +115,11 @@ func (s *runState) parseServerRunOpts(args []string) (ServerRunOptions, error) {
 		return opts, errUsage("unexpected positional argument %q", parsed.positionals[0])
 	}
 	return opts, nil
+}
+
+// SplitOrigins reads the origins in WEFT_ALLOW_ORIGIN.
+func SplitOrigins(env string) []string {
+	return strings.FieldsFunc(env, func(r rune) bool { return r == ',' || r == ' ' })
 }
 
 func (s *runState) cmdServerRun(ctx context.Context, args []string) error {
@@ -150,6 +159,9 @@ func (s *runState) cmdServerStart(ctx context.Context, args []string) error {
 	info, err := s.app.ServerHooks.StartDaemon(ctx, opts)
 	if err != nil {
 		return err
+	}
+	if notice := opts.Notice(); notice != "" && info.Started {
+		fmt.Fprintf(s.stderr, "%s: %s\n", s.name(), notice)
 	}
 	if s.global.JSON {
 		return s.writeJSON(info)

@@ -63,7 +63,7 @@ type Options struct {
 	//
 	// When ServerCommand is empty the app starts its own executable with the argument "server", which Run handles.
 	ServerCommand string
-	// Listen is the address where the persistent server accepts paired devices: "0.0.0.0:0" when empty, which is any free port. Nothing listens when FeaturePairing is off.
+	// Listen is the address where the persistent server accepts paired devices: "0.0.0.0:0" when empty, which is any free port. Other clients need the token given with -token or the app's TOKEN variable, and web pages an origin in its ALLOW_ORIGIN variable. Nothing listens when FeaturePairing is off.
 	Listen string
 }
 

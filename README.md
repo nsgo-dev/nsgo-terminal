@@ -33,7 +33,7 @@
 - A per-pane prompt queue and an agent inbox, so follow-up prompts wait until an agent is idle.
 - Built-in browser, Git diff, Markdown and file viewer panes beside your terminals.
 - Lua 5.1 configuration with modal keymaps, workspace recipes and Ghostty, Kitty or Alacritty import.
-- Remote servers over TCP, WebSocket or SSH, with file copy and port forwarding.
+- Remote servers over SSH, or over TCP and WebSocket with a token or a paired device, with file copy and port forwarding.
 
 ## Install
 

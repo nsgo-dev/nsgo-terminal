@@ -27,24 +27,28 @@ import (
 // Options configures a Weft Server daemon instance.
 type Options struct {
 	SocketPath string
-	TCPAddr         string
-	WSAddr          string
-	TLSCert         string
-	TLSKey          string
-	Token           string
+	TCPAddr    string
+	WSAddr     string
+	TLSCert    string
+	TLSKey     string
+	// Token is a static token that TCP and WebSocket clients may present instead of that of a paired device. Without it, only paired devices can connect there.
+	Token string
+	// AllowedOrigins are the origins, such as "https://weft.example.com", whose web pages may connect. Others are refused even with a valid token. Clients other than browsers send no origin.
+	AllowedOrigins  []string
 	ConfigPath      string
 	StateDir        string
 	RestoreSessions bool
 	ExitEmpty       bool
-	Version    string
-	Commit     string
-	BuiltAt    string
+	Version         string
+	Commit          string
+	BuiltAt         string
 }
 
 // Server is the persistent multi-transport Weft terminal multiplexer daemon.
 type Server struct {
 	opts      Options
 	stateDir  string
+	origins   []string
 	startedAt time.Time
 	cfgMgr    *config.Manager
 
@@ -90,6 +94,15 @@ func New(opts Options) (*Server, error) {
 		opts.Version = "dev"
 	}
 
+	origins := make([]string, 0, len(opts.AllowedOrigins))
+	for _, raw := range opts.AllowedOrigins {
+		origin, err := normalizeOrigin(raw)
+		if err != nil {
+			return nil, err
+		}
+		origins = append(origins, origin)
+	}
+
 	stateDir := strings.TrimSpace(opts.StateDir)
 	if stateDir == "" && opts.SocketPath != "" {
 		stateDir = filepath.Dir(opts.SocketPath)
@@ -106,6 +119,7 @@ func New(opts Options) (*Server, error) {
 	s := &Server{
 		opts:            opts,
 		stateDir:        stateDir,
+		origins:         origins,
 		cfgMgr:          cfgMgr,
 		pairing:         newPairingManager(stateDir),
 		ctx:             ctx,
@@ -472,17 +486,9 @@ func (s *Server) handleRawStream(ctx context.Context, rwc io.ReadWriteCloser, tr
 		dc := newBufferedDataConn(br, rwc)
 		var deviceID string
 		if transport == "tcp" {
-			tok := strings.TrimSpace(hs.Token)
-			if tok != "" {
-				var ok bool
-				deviceID, ok = s.validateAuthToken(tok)
-				if !ok {
-					_ = dc.WriteFrame(protocol.FrameError, []byte("invalid authentication token"))
-					_ = dc.Close()
-					return
-				}
-			} else if s.opts.Token != "" || !isLoopbackRemoteAddr(remoteAddr) {
-				_ = dc.WriteFrame(protocol.FrameError, []byte("invalid authentication token"))
+			var err error
+			if deviceID, err = s.authenticate(hs.Token); err != nil {
+				_ = dc.WriteFrame(protocol.FrameError, []byte(err.Error()))
 				_ = dc.Close()
 				return
 			}
@@ -575,54 +581,24 @@ func (s *Server) httpHandler() http.Handler {
 	mux.HandleFunc("/pair/request", s.handlePairRequest)
 	mux.HandleFunc("/pair/poll", s.handlePairPoll)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
-		setCORSHeaders(w)
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(s.Status())
-	})
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		setCORSHeaders(w)
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusNoContent)
+		// The details name the user and the listeners, so they need a token.
+		if _, err := s.authenticateHTTP(r); err != nil {
+			writeJSONResponse(w, http.StatusOK, map[string]bool{"running": true})
 			return
 		}
-		mux.ServeHTTP(w, r)
+		writeJSONResponse(w, http.StatusOK, s.Status())
 	})
-}
-
-func setCORSHeaders(w http.ResponseWriter) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
-	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-}
-
-func extractHTTPAuthToken(r *http.Request) string {
-	if auth := strings.TrimSpace(r.Header.Get("Authorization")); auth != "" {
-		if strings.HasPrefix(auth, "Bearer ") {
-			return strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
-		}
-	}
-	return strings.TrimSpace(r.URL.Query().Get("token"))
-}
-
-func (s *Server) checkHTTPAuth(r *http.Request) (string, bool) {
-	tok := extractHTTPAuthToken(r)
-	if tok != "" {
-		return s.validateAuthToken(tok)
-	}
-	if s.opts.Token == "" && isLoopbackRemoteAddr(r.RemoteAddr) {
-		return "", true
-	}
-	return "", false
+	return s.guardOrigin(mux)
 }
 
 func (s *Server) handleWSRPC(w http.ResponseWriter, r *http.Request) {
-	deviceID, ok := s.checkHTTPAuth(r)
-	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	deviceID, err := s.authenticateHTTP(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
 		return
 	}
 	wsConn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true,
+		InsecureSkipVerify: true, // guardOrigin has checked the origin.
 	})
 	if err != nil {
 		return
@@ -643,15 +619,15 @@ func (s *Server) handleWSRPC(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleWSData(w http.ResponseWriter, r *http.Request) {
-	deviceID, ok := s.checkHTTPAuth(r)
-	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	deviceID, err := s.authenticateHTTP(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
 		return
 	}
 	ticket := r.URL.Query().Get("ticket")
 	proto := r.URL.Query().Get("protocol")
 	wsConn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true,
+		InsecureSkipVerify: true, // guardOrigin has checked the origin.
 	})
 	if err != nil {
 		return
@@ -705,15 +681,17 @@ func (s *Server) serveControlStream(
 		remoteAddr:       remoteAddr,
 		connectedAt:      now,
 		lastSeenAt:       now,
-		authed:           transport != "tcp" || (s.opts.Token == "" && isLoopbackRemoteAddr(remoteAddr)),
+		authed:           transport != "tcp",
 		sendCh:           make(chan *protocol.Message, 256),
 		matcher:          matcher,
 		cancel:           cancelConn,
 	}
 
-	s.mu.Lock()
-	s.clients[cc.id] = cc
-	s.mu.Unlock()
+	if cc.authed {
+		s.mu.Lock()
+		s.clients[cc.id] = cc
+		s.mu.Unlock()
+	}
 
 	// Close underlying connection when server shuts down so blocked Read unblocks immediately.
 	stopWatch := make(chan struct{})
@@ -776,6 +754,9 @@ func (s *Server) serveControlStream(
 
 		switch msg.Type {
 		case protocol.MessageTypeResponse:
+			if !cc.authed {
+				return
+			}
 			s.deliverClientReply(msg.ID, clientReplyPayload{
 				result: msg.Result,
 				err:    msg.Error,

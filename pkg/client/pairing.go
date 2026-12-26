@@ -145,7 +145,7 @@ func RequestPairing(ctx context.Context, wsEndpoint string, payload protocol.Pai
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("client: post /pair/request: %w", err)
+		return nil, fmt.Errorf("client: post /pair/request: %w%s", err, refusedHint())
 	}
 	defer resp.Body.Close()
 

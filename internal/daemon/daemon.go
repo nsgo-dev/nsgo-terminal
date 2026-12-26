@@ -42,16 +42,30 @@ func logsPath(socket string) string {
 	return filepath.Join(os.TempDir(), "weft", "server.log")
 }
 
+// tokenEnv hands the token to the background process. Every user of the computer can read the arguments of a process, but not its environment.
+const tokenEnv = "NSGO_TERMINAL_SERVER_TOKEN"
+
 func (b Build) runForeground(ctx context.Context, opts cli.ServerRunOptions) error {
+	if token := os.Getenv(tokenEnv); token != "" {
+		// Shells in the panes must not inherit it.
+		_ = os.Unsetenv(tokenEnv)
+		if opts.Token == "" {
+			opts.Token = token
+		}
+	}
+	if notice := opts.Notice(); notice != "" {
+		fmt.Fprintln(os.Stderr, notice)
+	}
 	srv, err := server.New(server.Options{
-		SocketPath: opts.SocketPath,
-		TCPAddr:    opts.TCPAddr,
-		WSAddr:     opts.WSAddr,
-		Token:      opts.Token,
-		ConfigPath: opts.ConfigPath,
-		Version:    b.Version,
-		Commit:     b.Commit,
-		BuiltAt:    b.BuiltAt,
+		SocketPath:     opts.SocketPath,
+		TCPAddr:        opts.TCPAddr,
+		WSAddr:         opts.WSAddr,
+		Token:          opts.Token,
+		AllowedOrigins: opts.AllowedOrigins,
+		ConfigPath:     opts.ConfigPath,
+		Version:        b.Version,
+		Commit:         b.Commit,
+		BuiltAt:        b.BuiltAt,
 	})
 	if err != nil {
 		return err
@@ -104,8 +118,8 @@ func Start(ctx context.Context, opts cli.ServerRunOptions) (cli.ServerStartInfo,
 	if opts.WSAddr != "" {
 		args = append(args, "--ws", opts.WSAddr)
 	}
-	if opts.Token != "" {
-		args = append(args, "--token", opts.Token)
+	for _, origin := range opts.AllowedOrigins {
+		args = append(args, "--allow-origin", origin)
 	}
 	if opts.ConfigPath != "" {
 		args = append(args, "--config", opts.ConfigPath)
@@ -115,6 +129,9 @@ func Start(ctx context.Context, opts cli.ServerRunOptions) (cli.ServerStartInfo,
 	}
 
 	cmd := exec.Command(exe, args...)
+	if opts.Token != "" {
+		cmd.Env = append(os.Environ(), tokenEnv+"="+opts.Token)
+	}
 	cmd.Stdin = nil
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile

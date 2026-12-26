@@ -35,8 +35,18 @@ type ServerRunOptions struct {
 	TCPAddr    string
 	WSAddr     string
 	Token      string
-	ConfigPath string
-	Verbose    bool
+	// AllowedOrigins are the origins of web pages that may connect over WebSocket.
+	AllowedOrigins []string
+	ConfigPath     string
+	Verbose        bool
+}
+
+// Notice tells the user who can reach a server with these options over the network when that is not obvious, or is empty.
+func (o ServerRunOptions) Notice() string {
+	if o.Token != "" || (o.TCPAddr == "" && o.WSAddr == "") {
+		return ""
+	}
+	return "no token is set, so only paired devices can connect over the network. Pair one, or set a token with --token or WEFT_TOKEN. This computer connects through the Unix socket without a token."
 }
 
 // ServerStartInfo describes a background daemon started via ServerHooks.StartDaemon.
@@ -1011,6 +1021,7 @@ Server, Config & Utility Commands:
 Global Flags:
   -S, --server SERVER           Host label or address (unix://, tcp://, ws://, ssh://)
       --socket PATH             Explicit Unix socket path (overrides WEFT_SOCKET)
+      --token TOKEN             Token for tcp:// and ws:// servers (or WEFT_TOKEN)
   -C, --client CLIENT           Target client ID or label
   -s, --session SESSION         Target session ID, label, or 1-based index
   -b, --block BLOCK             Target block ID, label, or 1-based index (default: $WEFT_BLOCK)
@@ -1346,6 +1357,14 @@ Subcommands:
   stop [--if-idle]         Stop the running Weft server
   stdio                    Bridge control/data traffic over stdin/stdout
   pair <subcommand>        Alias of 'weft pair'
+
+Flags of run and start:
+  --ws ADDRESS             Listen for WebSocket clients, such as 0.0.0.0:7502
+  --tcp ADDRESS            Listen for TCP clients
+  --token TOKEN            Token those clients may use (or WEFT_TOKEN). Without it, only paired devices can connect.
+  --allow-origin ORIGIN    Let web pages from ORIGIN connect, such as https://weft.example.com
+                           (repeatable, or WEFT_ALLOW_ORIGIN with commas between origins)
+  --config PATH            Configuration file
 `,
 	"pair": `Usage: weft pair <subcommand> [args...]
 
