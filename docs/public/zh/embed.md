@@ -118,7 +118,8 @@ workspace.Options{
 - `Settings` 是一个函数。它可以读取 signal，工作区会随你的主题、字体与语言一起变化。`Strings` 可替换界面文字，用于 Weft 尚未支持的语言。
 - `Disable` 关闭功能及其按钮、菜单与快捷键。关闭 `FeatureTabBar` 后，可用 `Tabs`、`SelectTab` 与 `CloseTab` 自行绘制标签页。
 - `Shortcuts` 按动作替换按键，`Do` 可从你自己的按钮或菜单运行动作。
-- `Commands` 向窗格菜单添加条目，`Panes` 添加由你渲染的窗格类型。
+- `Commands` 向窗格菜单添加条目，`Disabled` 可将条目置灰；`Panes` 添加由你渲染的窗格类型。
+- `SelectedText` 返回窗格中选中的文字，供你自己的操作使用；`Selected` 告诉按钮何时显示。
 - `RenamePane` 给窗格起一个由你决定的标题；`OpenOptions.Background` 为在别处启动的会话添加标签页，但不切换过去。
 - `OnKeyboardFocus` 告诉你终端是否持有键盘焦点，这样你自己的快捷键可以把按键留给它。
 - `OnFocus`、`OnChange`、`OnExit`、`OnBell` 与 `OnNotification` 告诉你内部发生了什么。

@@ -38,7 +38,7 @@ func Commands(store *state.Store, blockID string) []desktop.MenuItem {
 		if len(items) == 0 {
 			items = append(items, desktop.MenuItem{Separator: true})
 		}
-		items = append(items, desktop.MenuItem{Label: cmd.Title(), Shortcut: cmd.Shortcut, OnSelect: func() {
+		items = append(items, desktop.MenuItem{Label: cmd.Title(), Shortcut: cmd.Shortcut, Disabled: cmd.Disabled != nil && cmd.Disabled(store.Blocks[blockID]), OnSelect: func() {
 			store.Dispatch(cmd.Action, map[string]any{"block_id": blockID})
 		}})
 	}

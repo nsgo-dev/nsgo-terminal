@@ -118,7 +118,8 @@ Call `Reconnect` when your app learns that the network is back.
 - `Settings` is a function. It may read signals, and the workspace follows your theme, font and language as they change. `Strings` replaces UI text for languages Weft does not have.
 - `Disable` turns off features with their buttons, menus and shortcuts. With `FeatureTabBar` off, draw tabs yourself from `Tabs`, `SelectTab` and `CloseTab`.
 - `Shortcuts` replaces keys per action, and `Do` runs an action from your own button or menu.
-- `Commands` adds items to the menu of a pane, and `Panes` adds kinds of pane you render.
+- `Commands` adds items to the menu of a pane, which `Disabled` can gray out, and `Panes` adds kinds of pane you render.
+- `SelectedText` returns what is selected in a pane, for an action of your own on it, and `Selected` tells a button when to show.
 - `RenamePane` gives a pane a title of your own, and `OpenOptions.Background` adds a tab for a session that started elsewhere without going to it.
 - `OnKeyboardFocus` tells whether a terminal has the keyboard, so that your own shortcuts can leave it its keys.
 - `OnFocus`, `OnChange`, `OnExit`, `OnBell` and `OnNotification` tell you what happens inside.

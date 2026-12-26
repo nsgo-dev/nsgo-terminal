@@ -162,6 +162,8 @@ type Command struct {
 	Title func() string
 	// Shortcut runs the command while the workspace has the focus. It may be empty.
 	Shortcut string
+	// Disabled grays out the menu item of a pane and keeps the command from running there. It may be nil.
+	Disabled func(Pane) bool
 	// Run gets the pane the command is for.
 	Run func(Pane)
 }
@@ -311,11 +313,17 @@ func (w *Workspace) storeOptions(apple bool) state.Options {
 		so.Restore = opts.Layout.restore
 	}
 	for _, cmd := range opts.Commands {
+		disabled := func(blk *state.BlockState) bool { return cmd.Disabled != nil && cmd.Disabled(paneOf(blk)) }
 		so.Commands = append(so.Commands, state.HostCommand{
 			Action:   commandAction(cmd.ID),
 			Title:    cmd.Title,
 			Shortcut: cmd.Shortcut,
-			Run:      func(_ *state.Store, blk *state.BlockState) { cmd.Run(paneOf(blk)) },
+			Disabled: disabled,
+			Run: func(_ *state.Store, blk *state.BlockState) {
+				if !disabled(blk) {
+					cmd.Run(paneOf(blk))
+				}
+			},
 		})
 	}
 	for _, kind := range opts.Panes {
@@ -505,6 +513,21 @@ func (w *Workspace) Terminal(paneID string) *terminal.Terminal {
 		return blk.Terminal
 	}
 	return nil
+}
+
+// Selected reports whether text is selected in a pane. It is a signal, which a view can follow once the pane is on screen.
+func (w *Workspace) Selected(paneID string) bool {
+	w.follow()
+	blk := w.store.Blocks[paneID]
+	return blk != nil && blk.Ref != nil && blk.Ref.Selected()
+}
+
+// SelectedText returns the text selected in a pane as copying it would, or "" without a selection. Call it from an event; Selected is the signal.
+func (w *Workspace) SelectedText(paneID string) string {
+	if blk := w.store.Blocks[paneID]; blk != nil && blk.Ref != nil {
+		return blk.Ref.SelectedText()
+	}
+	return ""
 }
 
 // Reconnect makes panes that lost their connection try again now, as when the app learns that the network is back.

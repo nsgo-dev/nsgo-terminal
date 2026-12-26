@@ -26,11 +26,12 @@ const ActionContextMenu = "client.context_menu"
 // ActionHosts is not an action either but the connections to servers on other computers.
 const ActionHosts = "client.hosts"
 
-// HostCommand is an action the host app adds to the menus and the command palette. Run gets the pane it is for, or nil when there is none.
+// HostCommand is an action the host app adds to the menus and the command palette. Run gets the pane it is for, or nil when there is none. Disabled, which may be nil, grays out its menu item.
 type HostCommand struct {
 	Action   string
 	Title    func() string
 	Shortcut string
+	Disabled func(*BlockState) bool
 	Run      func(*Store, *BlockState)
 }
 
