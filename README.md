@@ -1,4 +1,9 @@
-<h1 align="center">Weft</h1>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/banner/en-dark.webp">
+    <img src=".github/banner/en-light.webp" alt="Weft: persistent terminal sessions on every device" width="100%">
+  </picture>
+</p>
 
 <p align="center">
   <strong>English</strong> |

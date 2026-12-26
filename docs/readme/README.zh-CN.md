@@ -1,4 +1,9 @@
-<h1 align="center">Weft</h1>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../../.github/banner/zh-dark.webp">
+    <img src="../../.github/banner/zh-light.webp" alt="Weft：终端会话不中断，换个设备接着用" width="100%">
+  </picture>
+</p>
 
 <p align="center">
   <a href="../../README.md">English</a> |
