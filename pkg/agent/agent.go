@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"path/filepath"
 	"strings"
 )
@@ -174,87 +175,173 @@ func normalizePackageToken(tok string) string {
 	return tok
 }
 
-func matchPackageOrCmd(tok string) (Info, bool) {
-	switch tok {
-	case "@anthropic-ai/claude-code", "claude", "claude-code":
-		return Lookup(string(KindClaude))
-	case "@openai/codex", "codex":
-		return Lookup(string(KindCodex))
-	case "@google/gemini-cli", "gemini", "gemini-cli":
-		return Lookup(string(KindGemini))
-	case "opencode", "opencode-ai":
-		return Lookup(string(KindOpenCode))
-	case "aider", "aider-chat":
-		return Lookup(string(KindAider))
-	case "goose":
-		return Lookup(string(KindGoose))
-	case "@sourcegraph/amp", "amp":
-		return Lookup(string(KindAmp))
-	case "cursor-agent":
-		return Lookup(string(KindCursor))
+var (
+	litClaudeCode    = []byte("claude code")
+	litClaudeSp      = []byte("claude ")
+	litWelcomeClaude = []byte("welcome to claude")
+	litOpenAICodex   = []byte("openai codex")
+	litCodexSp       = []byte("codex ")
+	litCodexCLI      = []byte("codex cli")
+	litGeminiCLI     = []byte("gemini cli")
+	litGeminiSp      = []byte("gemini ")
+	litGoogleGemini  = []byte("google gemini")
+	litOpenCode      = []byte("opencode")
+	litOpenCodeSpace = []byte("opencode ")
+	litCtrlPlus      = []byte("ctrl+")
+	litAiderSp       = []byte("aider ")
+	litAiderColon    = []byte("aider:")
+	litAiderV        = []byte("aider v")
+	litAiderChat     = []byte("aider.chat")
+	litGooseSp       = []byte("goose ")
+	litStartingGoose = []byte("starting goose")
+	litGooseSession  = []byte("goose session")
+	litAmpSp         = []byte("amp ")
+	litAmpCode       = []byte("amp code")
+	litCursorAgentD  = []byte("cursor-agent")
+	litCursorAgentS  = []byte("cursor agent")
+)
+
+func infoByKind(k Kind) (Info, bool) {
+	for i := range registry {
+		if registry[i].Kind == k {
+			return registry[i], true
+		}
 	}
 	return Info{}, false
 }
 
+func matchPackageOrCmd(tok string) (Info, bool) {
+	switch tok {
+	case "@anthropic-ai/claude-code", "claude", "claude-code":
+		return infoByKind(KindClaude)
+	case "@openai/codex", "codex":
+		return infoByKind(KindCodex)
+	case "@google/gemini-cli", "gemini", "gemini-cli":
+		return infoByKind(KindGemini)
+	case "opencode", "opencode-ai":
+		return infoByKind(KindOpenCode)
+	case "aider", "aider-chat":
+		return infoByKind(KindAider)
+	case "goose":
+		return infoByKind(KindGoose)
+	case "@sourcegraph/amp", "amp":
+		return infoByKind(KindAmp)
+	case "cursor-agent":
+		return infoByKind(KindCursor)
+	}
+	return Info{}, false
+}
+
+func toLowerASCIIBytes(dst []byte, src string) []byte {
+	dst = dst[:len(src)]
+	for i := 0; i < len(src); i++ {
+		c := src[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		dst[i] = c
+	}
+	return dst
+}
+
 // IdentifyFromTitle detects an active coding agent from a terminal window title (OSC 0/2).
 func IdentifyFromTitle(title string) (Info, bool) {
-	t := strings.ToLower(strings.TrimSpace(title))
-	if t == "" {
+	trimmed := strings.TrimSpace(title)
+	if trimmed == "" {
 		return Info{}, false
 	}
 	// Strip common leading spinner/status runes emitted by Claude Code / Codex / Gemini.
-	cleaned := strings.TrimSpace(strings.TrimLeftFunc(t, func(r rune) bool {
+	cleanedOrig := strings.TrimSpace(strings.TrimLeftFunc(trimmed, func(r rune) bool {
 		return isSpinnerRune(r) || r == '✳' || r == '✦' || r == '●' || r == '○' || r == '·' || r == '-'
 	}))
+	if len(cleanedOrig) <= 256 {
+		var stack [256]byte
+		cleaned := toLowerASCIIBytes(stack[:], cleanedOrig)
+		switch {
+		case bytes.Contains(cleaned, litClaudeCode) || string(cleaned) == "claude" || bytes.HasPrefix(cleaned, litClaudeSp):
+			return infoByKind(KindClaude)
+		case bytes.Contains(cleaned, litOpenAICodex) || string(cleaned) == "codex" || bytes.HasPrefix(cleaned, litCodexSp):
+			return infoByKind(KindCodex)
+		case bytes.Contains(cleaned, litGeminiCLI) || string(cleaned) == "gemini" || bytes.HasPrefix(cleaned, litGeminiSp) || strings.HasPrefix(trimmed, "✦"):
+			return infoByKind(KindGemini)
+		case bytes.Contains(cleaned, litOpenCode):
+			return infoByKind(KindOpenCode)
+		case string(cleaned) == "aider" || bytes.HasPrefix(cleaned, litAiderSp) || bytes.Contains(cleaned, litAiderColon):
+			return infoByKind(KindAider)
+		case string(cleaned) == "goose" || bytes.HasPrefix(cleaned, litGooseSp):
+			return infoByKind(KindGoose)
+		case string(cleaned) == "amp" || bytes.HasPrefix(cleaned, litAmpSp) || bytes.Contains(cleaned, litAmpCode):
+			return infoByKind(KindAmp)
+		case bytes.Contains(cleaned, litCursorAgentD) || bytes.Contains(cleaned, litCursorAgentS):
+			return infoByKind(KindCursor)
+		}
+		return Info{}, false
+	}
+	cleaned := strings.ToLower(cleanedOrig)
 	switch {
 	case strings.Contains(cleaned, "claude code") || cleaned == "claude" || strings.HasPrefix(cleaned, "claude "):
-		return Lookup(string(KindClaude))
+		return infoByKind(KindClaude)
 	case strings.Contains(cleaned, "openai codex") || cleaned == "codex" || strings.HasPrefix(cleaned, "codex "):
-		return Lookup(string(KindCodex))
-	case strings.Contains(cleaned, "gemini cli") || cleaned == "gemini" || strings.HasPrefix(cleaned, "gemini ") || strings.HasPrefix(t, "✦"):
-		return Lookup(string(KindGemini))
-	case strings.Contains(cleaned, "opencode") || cleaned == "opencode":
-		return Lookup(string(KindOpenCode))
+		return infoByKind(KindCodex)
+	case strings.Contains(cleaned, "gemini cli") || cleaned == "gemini" || strings.HasPrefix(cleaned, "gemini ") || strings.HasPrefix(trimmed, "✦"):
+		return infoByKind(KindGemini)
+	case strings.Contains(cleaned, "opencode"):
+		return infoByKind(KindOpenCode)
 	case cleaned == "aider" || strings.HasPrefix(cleaned, "aider ") || strings.Contains(cleaned, "aider:"):
-		return Lookup(string(KindAider))
+		return infoByKind(KindAider)
 	case cleaned == "goose" || strings.HasPrefix(cleaned, "goose "):
-		return Lookup(string(KindGoose))
+		return infoByKind(KindGoose)
 	case cleaned == "amp" || strings.HasPrefix(cleaned, "amp ") || strings.Contains(cleaned, "amp code"):
-		return Lookup(string(KindAmp))
+		return infoByKind(KindAmp)
 	case strings.Contains(cleaned, "cursor-agent") || strings.Contains(cleaned, "cursor agent"):
-		return Lookup(string(KindCursor))
+		return infoByKind(KindCursor)
 	}
 	return Info{}, false
 }
 
 // IdentifyFromText detects an agent from distinctive startup banners or status footers.
 func IdentifyFromText(text string) (Info, bool) {
-	lower := strings.ToLower(text)
+	if len(text) <= maxRecentBytes {
+		var stack [maxRecentBytes]byte
+		return identifyFromLowerBytes(toLowerASCIIBytes(stack[:], text))
+	}
+	return identifyFromLowerBytes([]byte(strings.ToLower(text)))
+}
+
+func identifyFromLowerBytes(lower []byte) (Info, bool) {
 	switch {
-	case strings.Contains(lower, "claude code") || strings.Contains(lower, "welcome to claude"):
-		return Lookup(string(KindClaude))
-	case strings.Contains(lower, "openai codex") || strings.Contains(lower, "codex cli"):
-		return Lookup(string(KindCodex))
-	case strings.Contains(lower, "gemini cli") || strings.Contains(lower, "google gemini"):
-		return Lookup(string(KindGemini))
-	case strings.Contains(lower, "opencode ") && strings.Contains(lower, "ctrl+"):
-		return Lookup(string(KindOpenCode))
-	case strings.Contains(lower, "aider v") || strings.Contains(lower, "aider.chat"):
-		return Lookup(string(KindAider))
-	case strings.Contains(lower, "starting goose") || strings.Contains(lower, "goose session"):
-		return Lookup(string(KindGoose))
+	case bytes.Contains(lower, litClaudeCode) || bytes.Contains(lower, litWelcomeClaude):
+		return infoByKind(KindClaude)
+	case bytes.Contains(lower, litOpenAICodex) || bytes.Contains(lower, litCodexCLI):
+		return infoByKind(KindCodex)
+	case bytes.Contains(lower, litGeminiCLI) || bytes.Contains(lower, litGoogleGemini):
+		return infoByKind(KindGemini)
+	case bytes.Contains(lower, litOpenCodeSpace) && bytes.Contains(lower, litCtrlPlus):
+		return infoByKind(KindOpenCode)
+	case bytes.Contains(lower, litAiderV) || bytes.Contains(lower, litAiderChat):
+		return infoByKind(KindAider)
+	case bytes.Contains(lower, litStartingGoose) || bytes.Contains(lower, litGooseSession):
+		return infoByKind(KindGoose)
 	}
 	return Info{}, false
 }
 
 func isShellTitle(title string) bool {
-	t := strings.ToLower(strings.TrimSpace(title))
+	t := strings.TrimSpace(title)
 	if t == "" {
 		return false
 	}
-	base := filepath.Base(strings.Fields(t)[0])
+	first := t
+	if idx := strings.IndexAny(t, " \t\r\n"); idx >= 0 {
+		first = t[:idx]
+	}
+	base := filepath.Base(first)
 	base = strings.TrimPrefix(base, "-")
-	switch base {
+	if len(base) > 16 {
+		return false
+	}
+	var stack [16]byte
+	switch string(toLowerASCIIBytes(stack[:], base)) {
 	case "zsh", "bash", "fish", "sh", "dash", "ksh", "tcsh", "csh", "nu", "pwsh", "powershell", "cmd.exe":
 		return true
 	}

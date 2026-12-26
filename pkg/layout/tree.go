@@ -144,7 +144,7 @@ func (t *Tree) Split(targetBlockID string, dir Direction, newBlockID string) err
 
 	resolvedDir := dir
 	if dir == DirAuto {
-		r, ok := t.Rects()[targetBlockID]
+		r, ok := findLeafRect(t.Root, targetBlockID, Rect{X: 0, Y: 0, W: 1, H: 1})
 		if !ok || r.W+geomEps >= r.H {
 			resolvedDir = DirRight
 		} else {
@@ -311,34 +311,35 @@ func (t *Tree) Resize(blockID string, dir Direction, amount float64) error {
 		return ErrInvalidDirection
 	}
 
-	ancestors, found := findAncestors(t.Root, blockID)
+	found, resized := resizeNode(t.Root, blockID, axis, sign*amount)
 	if !found {
 		return ErrBlockNotFound
 	}
-
-	for i := len(ancestors) - 1; i >= 0; i-- {
-		if ancestors[i].Axis == axis {
-			ancestors[i].Ratio = clampRatio(ancestors[i].Ratio + sign*amount)
-			return nil
-		}
+	if !resized {
+		return ErrNoMatchingSplit
 	}
-	return ErrNoMatchingSplit
+	return nil
 }
 
-func findAncestors(n *Node, blockID string) ([]*Node, bool) {
+func resizeNode(n *Node, blockID string, axis Axis, delta float64) (found bool, resized bool) {
 	if n == nil {
-		return nil, false
+		return false, false
 	}
 	if n.IsLeaf() {
-		return nil, n.BlockID == blockID
+		return n.BlockID == blockID, false
 	}
-	if path, ok := findAncestors(n.First, blockID); ok {
-		return append([]*Node{n}, path...), true
+	found, resized = resizeNode(n.First, blockID, axis, delta)
+	if !found {
+		found, resized = resizeNode(n.Second, blockID, axis, delta)
 	}
-	if path, ok := findAncestors(n.Second, blockID); ok {
-		return append([]*Node{n}, path...), true
+	if !found {
+		return false, false
 	}
-	return nil, false
+	if !resized && n.Axis == axis {
+		n.Ratio = clampRatio(n.Ratio + delta)
+		return true, true
+	}
+	return true, resized
 }
 
 // SetSplitRatio directly sets the ratio of the split node identified by path
@@ -349,8 +350,9 @@ func (t *Tree) SetSplitRatio(path string, ratio float64) error {
 	}
 	cur := t.Root
 	if path != "" {
-		segments := strings.Split(path, ".")
-		for _, seg := range segments {
+		rest := path
+		for {
+			seg, after, hasDot := strings.Cut(rest, ".")
 			if cur == nil || cur.IsLeaf() {
 				return ErrInvalidPath
 			}
@@ -362,6 +364,10 @@ func (t *Tree) SetSplitRatio(path string, ratio float64) error {
 			default:
 				return ErrInvalidPath
 			}
+			if !hasDot {
+				break
+			}
+			rest = after
 		}
 	}
 	if cur == nil || cur.IsLeaf() {
@@ -377,46 +383,66 @@ func (t *Tree) Balance() {
 	balanceNode(t.Root)
 }
 
-func balanceNode(n *Node) {
-	if n == nil || n.IsLeaf() {
-		return
+func balanceNode(n *Node) (hWeight, vWeight int) {
+	if n == nil {
+		return 0, 0
 	}
-	balanceNode(n.First)
-	balanceNode(n.Second)
-	w1 := axisWeight(n.First, n.Axis)
-	w2 := axisWeight(n.Second, n.Axis)
-	total := w1 + w2
+	if n.IsLeaf() {
+		return 1, 1
+	}
+	h1, v1 := balanceNode(n.First)
+	h2, v2 := balanceNode(n.Second)
+	if n.Axis == AxisVertical {
+		total := v1 + v2
+		if total > 0 {
+			n.Ratio = clampRatio(float64(v1) / float64(total))
+		} else {
+			n.Ratio = DefaultRatio
+		}
+		return max(h1, h2), total
+	}
+	total := h1 + h2
 	if total > 0 {
-		n.Ratio = clampRatio(float64(w1) / float64(total))
+		n.Ratio = clampRatio(float64(h1) / float64(total))
 	} else {
 		n.Ratio = DefaultRatio
 	}
+	return total, max(v1, v2)
 }
 
-func axisWeight(n *Node, axis Axis) int {
+func countLeaves(n *Node) int {
 	if n == nil {
 		return 0
 	}
 	if n.IsLeaf() {
 		return 1
 	}
-	w1 := axisWeight(n.First, axis)
-	w2 := axisWeight(n.Second, axis)
-	if n.Axis == axis {
-		return w1 + w2
+	return countLeaves(n.First) + countLeaves(n.Second)
+}
+
+func findLeafRect(n *Node, blockID string, r Rect) (Rect, bool) {
+	if n == nil {
+		return Rect{}, false
 	}
-	if w1 >= w2 {
-		return w1
+	if n.IsLeaf() {
+		if n.BlockID == blockID {
+			return r, true
+		}
+		return Rect{}, false
 	}
-	return w2
+	r1, r2 := splitRect(r, n.Axis, clampRatio(n.Ratio))
+	if found, ok := findLeafRect(n.First, blockID, r1); ok {
+		return found, true
+	}
+	return findLeafRect(n.Second, blockID, r2)
 }
 
 // Rects returns the normalized [0, 1] bounding rectangle for every leaf block in the tree.
 func (t *Tree) Rects() map[string]Rect {
-	out := make(map[string]Rect)
 	if t.Root == nil {
-		return out
+		return make(map[string]Rect)
 	}
+	out := make(map[string]Rect, countLeaves(t.Root))
 	collectRects(t.Root, Rect{X: 0, Y: 0, W: 1, H: 1}, out)
 	return out
 }
@@ -487,8 +513,16 @@ type focusCandidate struct {
 // FocusDirection selects the geometric nearest neighbor from fromID in direction dir.
 // Candidates overlapping the perpendicular span of fromID are strictly preferred over non-overlapping ones.
 func (t *Tree) FocusDirection(fromID string, dir Direction) (string, bool) {
-	rects := t.Rects()
-	src, ok := rects[fromID]
+	switch dir {
+	case DirLeft, DirRight, DirUp, DirDown:
+	default:
+		return "", false
+	}
+	if t.Root == nil || fromID == "" {
+		return "", false
+	}
+	unit := Rect{X: 0, Y: 0, W: 1, H: 1}
+	src, ok := findLeafRect(t.Root, fromID, unit)
 	if !ok {
 		return "", false
 	}
@@ -496,69 +530,80 @@ func (t *Tree) FocusDirection(fromID string, dir Direction) (string, bool) {
 	srcCX := src.X + src.W/2
 	srcCY := src.Y + src.H/2
 
-	var best *focusCandidate
-	for id, cand := range rects {
-		if id == fromID {
-			continue
-		}
-
-		var primaryGap, overlapLen, perpGap, centerDist float64
-		switch dir {
-		case DirLeft:
-			if cand.X+cand.W > src.X+geomEps {
-				continue
-			}
-			primaryGap = math.Max(0, src.X-(cand.X+cand.W))
-			overlapLen = math.Min(src.Y+src.H, cand.Y+cand.H) - math.Max(src.Y, cand.Y)
-			perpGap = math.Max(0, -overlapLen)
-			centerDist = math.Abs((cand.Y + cand.H/2) - srcCY)
-		case DirRight:
-			if cand.X < src.X+src.W-geomEps {
-				continue
-			}
-			primaryGap = math.Max(0, cand.X-(src.X+src.W))
-			overlapLen = math.Min(src.Y+src.H, cand.Y+cand.H) - math.Max(src.Y, cand.Y)
-			perpGap = math.Max(0, -overlapLen)
-			centerDist = math.Abs((cand.Y + cand.H/2) - srcCY)
-		case DirUp:
-			if cand.Y+cand.H > src.Y+geomEps {
-				continue
-			}
-			primaryGap = math.Max(0, src.Y-(cand.Y+cand.H))
-			overlapLen = math.Min(src.X+src.W, cand.X+cand.W) - math.Max(src.X, cand.X)
-			perpGap = math.Max(0, -overlapLen)
-			centerDist = math.Abs((cand.X + cand.W/2) - srcCX)
-		case DirDown:
-			if cand.Y < src.Y+src.H-geomEps {
-				continue
-			}
-			primaryGap = math.Max(0, cand.Y-(src.Y+src.H))
-			overlapLen = math.Min(src.X+src.W, cand.X+cand.W) - math.Max(src.X, cand.X)
-			perpGap = math.Max(0, -overlapLen)
-			centerDist = math.Abs((cand.X + cand.W/2) - srcCX)
-		default:
-			return "", false
-		}
-
-		c := &focusCandidate{
-			id:         id,
-			rect:       cand,
-			overlaps:   overlapLen > geomEps,
-			primaryGap: primaryGap,
-			perpGap:    perpGap,
-			centerDist: centerDist,
-			overlapLen: overlapLen,
-		}
-
-		if best == nil || isBetterFocusCandidate(c, best) {
-			best = c
-		}
-	}
-
-	if best == nil {
+	var best focusCandidate
+	hasBest := false
+	findBestFocus(t.Root, unit, fromID, src, srcCX, srcCY, dir, &best, &hasBest)
+	if !hasBest {
 		return "", false
 	}
 	return best.id, true
+}
+
+func findBestFocus(n *Node, r Rect, fromID string, src Rect, srcCX, srcCY float64, dir Direction, best *focusCandidate, hasBest *bool) {
+	if n == nil {
+		return
+	}
+	if !n.IsLeaf() {
+		r1, r2 := splitRect(r, n.Axis, clampRatio(n.Ratio))
+		findBestFocus(n.First, r1, fromID, src, srcCX, srcCY, dir, best, hasBest)
+		findBestFocus(n.Second, r2, fromID, src, srcCX, srcCY, dir, best, hasBest)
+		return
+	}
+	id := n.BlockID
+	if id == fromID {
+		return
+	}
+
+	var primaryGap, overlapLen, perpGap, centerDist float64
+	switch dir {
+	case DirLeft:
+		if r.X+r.W > src.X+geomEps {
+			return
+		}
+		primaryGap = max(0, src.X-(r.X+r.W))
+		overlapLen = min(src.Y+src.H, r.Y+r.H) - max(src.Y, r.Y)
+		perpGap = max(0, -overlapLen)
+		centerDist = math.Abs((r.Y + r.H/2) - srcCY)
+	case DirRight:
+		if r.X < src.X+src.W-geomEps {
+			return
+		}
+		primaryGap = max(0, r.X-(src.X+src.W))
+		overlapLen = min(src.Y+src.H, r.Y+r.H) - max(src.Y, r.Y)
+		perpGap = max(0, -overlapLen)
+		centerDist = math.Abs((r.Y + r.H/2) - srcCY)
+	case DirUp:
+		if r.Y+r.H > src.Y+geomEps {
+			return
+		}
+		primaryGap = max(0, src.Y-(r.Y+r.H))
+		overlapLen = min(src.X+src.W, r.X+r.W) - max(src.X, r.X)
+		perpGap = max(0, -overlapLen)
+		centerDist = math.Abs((r.X + r.W/2) - srcCX)
+	case DirDown:
+		if r.Y < src.Y+src.H-geomEps {
+			return
+		}
+		primaryGap = max(0, r.Y-(src.Y+src.H))
+		overlapLen = min(src.X+src.W, r.X+r.W) - max(src.X, r.X)
+		perpGap = max(0, -overlapLen)
+		centerDist = math.Abs((r.X + r.W/2) - srcCX)
+	}
+
+	c := focusCandidate{
+		id:         id,
+		rect:       r,
+		overlaps:   overlapLen > geomEps,
+		primaryGap: primaryGap,
+		perpGap:    perpGap,
+		centerDist: centerDist,
+		overlapLen: overlapLen,
+	}
+
+	if !*hasBest || isBetterFocusCandidate(&c, best) {
+		*best = c
+		*hasBest = true
+	}
 }
 
 func isBetterFocusCandidate(a, b *focusCandidate) bool {
@@ -597,9 +642,69 @@ func isBetterFocusCandidate(a, b *focusCandidate) bool {
 
 // BlockOrder returns all leaf block IDs in deterministic depth-first (First then Second) order.
 func (t *Tree) BlockOrder() []string {
-	var order []string
+	if t == nil || t.Root == nil {
+		return nil
+	}
+	order := make([]string, 0, countLeaves(t.Root))
 	collectOrder(t.Root, &order)
 	return order
+}
+
+// FirstBlockID returns the first leaf block ID in depth-first order, or "" if empty.
+func (t *Tree) FirstBlockID() string {
+	if t == nil {
+		return ""
+	}
+	return firstLeafID(t.Root)
+}
+
+// BlockCount returns the number of leaf blocks in the tree without allocating.
+func (t *Tree) BlockCount() int {
+	if t == nil {
+		return 0
+	}
+	return countLeaves(t.Root)
+}
+
+// HasMultipleBlocks reports whether the tree contains at least two leaf blocks without allocating.
+func (t *Tree) HasMultipleBlocks() bool {
+	if t == nil || t.Root == nil || t.Root.IsLeaf() {
+		return false
+	}
+	return countLeavesCapped(t.Root, 2) >= 2
+}
+
+func countLeavesCapped(n *Node, limit int) int {
+	if n == nil || limit <= 0 {
+		return 0
+	}
+	if n.IsLeaf() {
+		return 1
+	}
+	c := countLeavesCapped(n.First, limit)
+	if c >= limit {
+		return c
+	}
+	return c + countLeavesCapped(n.Second, limit-c)
+}
+
+// ForEachBlock calls fn for every leaf block ID in deterministic depth-first order
+// without allocating. Iteration stops early if fn returns false.
+func (t *Tree) ForEachBlock(fn func(blockID string) bool) {
+	if t == nil || t.Root == nil || fn == nil {
+		return
+	}
+	forEachLeaf(t.Root, fn)
+}
+
+func forEachLeaf(n *Node, fn func(string) bool) bool {
+	if n == nil {
+		return true
+	}
+	if n.IsLeaf() {
+		return fn(n.BlockID)
+	}
+	return forEachLeaf(n.First, fn) && forEachLeaf(n.Second, fn)
 }
 
 func collectOrder(n *Node, order *[]string) {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 )
 
 // JSON-RPC envelope message types.
@@ -125,22 +126,37 @@ func NewEventMessage(ev *Event) *Message {
 	}
 }
 
+var msgBufPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 1024))
+	},
+}
+
 // WriteMessage writes a single newline-delimited JSON Message to w.
 func WriteMessage(w io.Writer, msg *Message) error {
 	if msg == nil {
 		return errors.New("protocol: nil message")
 	}
-	raw, err := json.Marshal(msg)
+	buf := msgBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	enc := json.NewEncoder(buf)
+	err := enc.Encode(msg)
 	if err != nil {
+		if buf.Cap() <= 64*1024 {
+			msgBufPool.Put(buf)
+		}
 		return fmt.Errorf("protocol: marshal message: %w", err)
 	}
-	if len(raw) > MaxMessageSize {
+	if buf.Len()-1 > MaxMessageSize {
+		if buf.Cap() <= 64*1024 {
+			msgBufPool.Put(buf)
+		}
 		return ErrMessageTooLarge
 	}
-	buf := make([]byte, len(raw)+1)
-	copy(buf, raw)
-	buf[len(raw)] = '\n'
-	_, err = w.Write(buf)
+	_, err = w.Write(buf.Bytes())
+	if buf.Cap() <= 64*1024 {
+		msgBufPool.Put(buf)
+	}
 	return err
 }
 
@@ -148,28 +164,37 @@ func WriteMessage(w io.Writer, msg *Message) error {
 // Empty lines are skipped. Returns io.EOF when the stream ends cleanly.
 func ReadMessage(r *bufio.Reader) (*Message, error) {
 	for {
+		part, isPrefix, err := r.ReadLine()
+		if err != nil {
+			return nil, err
+		}
 		var line []byte
-		for {
-			part, isPrefix, err := r.ReadLine()
-			if err != nil {
-				if errors.Is(err, io.EOF) && len(line) > 0 {
-					break
-				}
-				return nil, err
-			}
-			if len(line)+len(part) > MaxMessageSize {
-				// Drain remaining fragments of the oversized line so the stream stays aligned.
-				for isPrefix {
-					_, isPrefix, err = r.ReadLine()
-					if err != nil {
-						return nil, ErrMessageTooLarge
-					}
-				}
+		if !isPrefix {
+			if len(part) > MaxMessageSize {
 				return nil, ErrMessageTooLarge
 			}
-			line = append(line, part...)
-			if !isPrefix {
-				break
+			line = part
+		} else {
+			line = append(make([]byte, 0, len(part)*2), part...)
+			for isPrefix {
+				part, isPrefix, err = r.ReadLine()
+				if err != nil {
+					if errors.Is(err, io.EOF) && len(line) > 0 {
+						break
+					}
+					return nil, err
+				}
+				if len(line)+len(part) > MaxMessageSize {
+					// Drain remaining fragments of the oversized line so the stream stays aligned.
+					for isPrefix {
+						_, isPrefix, err = r.ReadLine()
+						if err != nil {
+							return nil, ErrMessageTooLarge
+						}
+					}
+					return nil, ErrMessageTooLarge
+				}
+				line = append(line, part...)
 			}
 		}
 		line = bytes.TrimSpace(line)

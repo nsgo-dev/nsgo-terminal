@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
+	"sync"
 )
 
 // Stream subprotocol identifiers for Weft binary streams.
@@ -43,6 +45,12 @@ type ResizePayload struct {
 	CellH int `json:"cell_h,omitempty"`
 }
 
+var frameWritePool = sync.Pool{
+	New: func() any {
+		return new([FrameHeaderSize + 4096]byte)
+	},
+}
+
 // WriteFrame writes a length-prefixed binary frame:
 // [1 byte frameType][4 bytes big-endian uint32 length][payload].
 func WriteFrame(w io.Writer, typ byte, payload []byte) error {
@@ -50,22 +58,20 @@ func WriteFrame(w io.Writer, typ byte, payload []byte) error {
 		return ErrFrameTooLarge
 	}
 
+	// Combine small writes into one Write call to minimize syscalls and partial framing.
+	if len(payload) <= 4096 {
+		bp := frameWritePool.Get().(*[FrameHeaderSize + 4096]byte)
+		bp[0] = typ
+		binary.BigEndian.PutUint32(bp[1:FrameHeaderSize], uint32(len(payload)))
+		copy(bp[FrameHeaderSize:], payload)
+		_, err := w.Write(bp[:FrameHeaderSize+len(payload)])
+		frameWritePool.Put(bp)
+		return err
+	}
+
 	var header [FrameHeaderSize]byte
 	header[0] = typ
 	binary.BigEndian.PutUint32(header[1:FrameHeaderSize], uint32(len(payload)))
-
-	// Combine small writes into one Write call to minimize syscalls and partial framing.
-	if len(payload) == 0 {
-		_, err := w.Write(header[:])
-		return err
-	}
-	if len(payload) <= 4096 {
-		buf := make([]byte, FrameHeaderSize+len(payload))
-		copy(buf[:FrameHeaderSize], header[:])
-		copy(buf[FrameHeaderSize:], payload)
-		_, err := w.Write(buf)
-		return err
-	}
 	if _, err := w.Write(header[:]); err != nil {
 		return err
 	}
@@ -97,11 +103,27 @@ func ReadFrame(r io.Reader) (byte, []byte, error) {
 
 // WriteResizeFrame encodes a ResizePayload and writes it as a FrameResize frame.
 func WriteResizeFrame(w io.Writer, resize ResizePayload) error {
-	payload, err := json.Marshal(resize)
-	if err != nil {
-		return fmt.Errorf("protocol: marshal resize payload: %w", err)
+	bp := frameWritePool.Get().(*[FrameHeaderSize + 4096]byte)
+	p := bp[FrameHeaderSize:FrameHeaderSize]
+	p = append(p, `{"cols":`...)
+	p = strconv.AppendInt(p, int64(resize.Cols), 10)
+	p = append(p, `,"rows":`...)
+	p = strconv.AppendInt(p, int64(resize.Rows), 10)
+	if resize.CellW != 0 {
+		p = append(p, `,"cell_w":`...)
+		p = strconv.AppendInt(p, int64(resize.CellW), 10)
 	}
-	return WriteFrame(w, FrameResize, payload)
+	if resize.CellH != 0 {
+		p = append(p, `,"cell_h":`...)
+		p = strconv.AppendInt(p, int64(resize.CellH), 10)
+	}
+	p = append(p, '}')
+
+	bp[0] = FrameResize
+	binary.BigEndian.PutUint32(bp[1:FrameHeaderSize], uint32(len(p)))
+	_, err := w.Write(bp[:FrameHeaderSize+len(p)])
+	frameWritePool.Put(bp)
+	return err
 }
 
 // ParseResizePayload decodes a FrameResize JSON payload.
