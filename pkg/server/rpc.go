@@ -24,23 +24,9 @@ func (s *Server) dispatchRPC(ctx context.Context, cc *clientConn, msg *protocol.
 		return nil, err
 	}
 
-	// On TCP connections requiring auth (static token or non-loopback peer),
-	// require authentication via bootstrap/session.bootstrap or a valid token
-	// before allowing other RPCs.
-	if cc != nil && cc.transport == "tcp" && !cc.authed {
-		if msg.Method != client.MethodBootstrap && msg.Method != "session.bootstrap" {
-			tok := stringArg(params, "token")
-			devID, ok := s.validateAuthToken(tok)
-			if !ok {
-				return nil, protocol.NewRPCError(protocol.ErrCodePermissionDenied, "authentication token required", nil)
-			}
-			s.mu.Lock()
-			cc.authed = true
-			if devID != "" {
-				cc.deviceID = devID
-			}
-			s.mu.Unlock()
-		}
+	// A TCP connection authenticates with the token in its first request.
+	if err := s.authorize(cc, stringArg(params, "token")); err != nil {
+		return nil, err
 	}
 
 	sessID := msg.SessionID
@@ -357,20 +343,6 @@ func (s *Server) rpcConfigReload() (any, error) {
 }
 
 func (s *Server) rpcBootstrap(cc *clientConn, sessID string, params map[string]any) (*client.BootstrapResult, error) {
-	if cc != nil && cc.transport == "tcp" && !cc.authed {
-		tok := stringArg(params, "token")
-		devID, ok := s.validateAuthToken(tok)
-		if !ok {
-			return nil, protocol.NewRPCError(protocol.ErrCodePermissionDenied, "invalid authentication token", nil)
-		}
-		s.mu.Lock()
-		cc.authed = true
-		if devID != "" {
-			cc.deviceID = devID
-		}
-		s.mu.Unlock()
-	}
-
 	if cc != nil {
 		if rawInfo, ok := params["client_info"]; ok && rawInfo != nil {
 			if b, err := json.Marshal(rawInfo); err == nil {

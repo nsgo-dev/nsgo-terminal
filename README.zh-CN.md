@@ -19,7 +19,7 @@
   - **多代理收件箱**（`weft agent message` / `weft agent inbox`）、`Cmd+Shift+U` 跳转未读告警、桌面与移动端一键审批栏。
 - **内置功能分屏与链接路由**：通过 `weft browser|diff|markdown|view`、直接点击终端链接或从 Finder/Dock 打开文件，直接在分屏中打开内置 **浏览器（`core.WebView`）**、**实时 Git Diff**、**Markdown 预览** 与 **文件查看器**。
 - **工作区配方与配置迁移**：一键保存/恢复多窗格布局配方（`weft recipe save|open`），直接导入 **Ghostty、Kitty、Alacritty** 配置（`weft import ghostty`），并通过 `weft config doctor` 一键体检。
-- **Lua 5.1 配置与远程传输**：沙箱化 `init.lua` 支持模态和弦快捷键、自定义动作、`allow_remote_control` 远程控制守卫、Unix/TCP/WebSocket/SSH 传输、`weft server install ssh://`、`weft cp` 与 `weft forward`。
+- **Lua 5.1 配置与远程传输**：沙箱化 `init.lua` 支持模态和弦快捷键、自定义动作、`allow_remote_control` 远程控制守卫、Unix/SSH 传输、凭令牌或已配对设备的 TCP/WebSocket 传输、`weft server install ssh://`、`weft cp` 与 `weft forward`。
 
 ## 安装
 

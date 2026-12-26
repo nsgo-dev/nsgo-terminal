@@ -19,7 +19,7 @@ A cross-platform, server-client terminal emulator and persistent multiplexer bui
   - **Multi-Agent Inbox** (`weft agent message` / `weft agent inbox`), `Cmd+Shift+U` unread alert jump, and one-tap approval bars on desktop & mobile.
 - **Built-in Split Panes & Link Routing**: Open localhost URLs and local files directly inside native **Browser (`core.WebView`)**, **Live Git Diff**, **Markdown Preview**, and **File Viewer** split panes via `weft browser|diff|markdown|view`, clicking terminal links, or Finder/Dock file opens.
 - **Workspace Recipes & Config Import**: Save and restore multi-pane workspace layouts (`weft recipe save|open`), import existing **Ghostty, Kitty, or Alacritty** configs (`weft import ghostty`), and run diagnostics with `weft config doctor`.
-- **Lua 5.1 Configuration & Remote Transport**: Sandboxed `init.lua` with modal chord keymaps, custom actions, `allow_remote_control` guard, Unix/TCP/WebSocket/SSH transport, `weft server install ssh://`, `weft cp`, and `weft forward`.
+- **Lua 5.1 Configuration & Remote Transport**: Sandboxed `init.lua` with modal chord keymaps, custom actions, `allow_remote_control` guard, Unix/SSH transport, TCP/WebSocket transport with a token or a paired device, `weft server install ssh://`, `weft cp`, and `weft forward`.
 
 ## Install
 

@@ -484,6 +484,9 @@ func (s *Store) initBackend() {
 			if s.bootstrapFromRemote(cb) {
 				return
 			}
+		} else {
+			// What opens instead looks just like the server's shell.
+			s.notifyFor(fmt.Sprintf("Not connected to %s: %v", s.opts.ServerAddr, err), 15*time.Second)
 		}
 	}
 	s.useBackend(NewLocalBackend(s.opts.DemoMode), "local")
@@ -1226,12 +1229,14 @@ func (s *Store) bumpStatus() {
 func (s *Store) BumpStatus() { s.bumpStatus() }
 
 // Notify shows a brief non-intrusive toast message.
-func (s *Store) Notify(msg string) {
+func (s *Store) Notify(msg string) { s.notifyFor(msg, 2400*time.Millisecond) }
+
+func (s *Store) notifyFor(msg string, visible time.Duration) {
 	s.toastSeq++
 	seq := s.toastSeq
 	s.ToastMessage.Set(msg)
 	go func() {
-		time.Sleep(2400 * time.Millisecond)
+		time.Sleep(visible)
 		s.post(func() {
 			if s.toastSeq == seq {
 				s.ToastMessage.Set("")

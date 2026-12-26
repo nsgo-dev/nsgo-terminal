@@ -295,17 +295,6 @@ func TestPairingCodeRejectAndInvalidCredentials(t *testing.T) {
 		t.Fatalf("expected HTTP 404 when pairing closed, got: %v", err)
 	}
 
-	// Verify CORS preflight on /pair/request.
-	req, _ := http.NewRequestWithContext(ctx, http.MethodOptions, "http://"+srv.WSAddr()+"/pair/request", nil)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("OPTIONS /pair/request: %v", err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusNoContent || resp.Header.Get("Access-Control-Allow-Origin") != "*" {
-		t.Fatalf("unexpected CORS preflight response: status=%d origin=%q", resp.StatusCode, resp.Header.Get("Access-Control-Allow-Origin"))
-	}
-
 	// Open pairing window.
 	sess, err := host.PairingOpen(ctx, 2*time.Minute)
 	if err != nil {
@@ -404,27 +393,19 @@ func TestPairingPersistenceAndAuthHelpers(t *testing.T) {
 		StateDir: stateDir,
 	})
 
-	// Non-loopback without token must be rejected when static Token == "".
-	rNoTok := httptest.NewRequest(http.MethodGet, "/ws/rpc", nil)
-	rNoTok.RemoteAddr = "192.168.1.44:50000"
-	if _, ok := srv2.checkHTTPAuth(rNoTok); ok {
-		t.Fatalf("expected non-loopback request without token to be rejected")
+	// No address stands in for a token.
+	for _, remote := range []string{"192.168.1.44:50000", "127.0.0.1:50000", "[::1]:50000"} {
+		r := httptest.NewRequest(http.MethodGet, "/ws/rpc", nil)
+		r.RemoteAddr = remote
+		if _, err := srv2.authenticateHTTP(r); err == nil {
+			t.Fatalf("request from %s without a token was accepted", remote)
+		}
 	}
 
-	// Loopback without token remains allowed when static Token == "".
-	rLoop := httptest.NewRequest(http.MethodGet, "/ws/rpc", nil)
-	rLoop.RemoteAddr = "127.0.0.1:50000"
-	if _, ok := srv2.checkHTTPAuth(rLoop); !ok {
-		t.Fatalf("expected loopback request without token to be allowed")
-	}
-
-	// Non-loopback with persisted paired device token must succeed and return deviceID.
 	rPaired := httptest.NewRequest(http.MethodGet, "/ws/rpc", nil)
-	rPaired.RemoteAddr = "192.168.1.44:50000"
 	rPaired.Header.Set("Authorization", "Bearer "+dev.Token)
-	gotID, ok := srv2.checkHTTPAuth(rPaired)
-	if !ok || gotID != dev.DeviceID {
-		t.Fatalf("checkHTTPAuth paired = (%q, %v), want (%q, true)", gotID, ok, dev.DeviceID)
+	if gotID, err := srv2.authenticateHTTP(rPaired); err != nil || gotID != dev.DeviceID {
+		t.Fatalf("authenticateHTTP paired = (%q, %v), want %q", gotID, err, dev.DeviceID)
 	}
 
 	// BestLANEndpoint checks.

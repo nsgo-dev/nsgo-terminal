@@ -34,11 +34,13 @@ func DialClientBackend(ctx context.Context, addr, token string) (*ClientBackend,
 	if err != nil {
 		return nil, err
 	}
-	cid := ""
-	if me, werr := cli.WhoAmI(ctx); werr == nil && me != nil {
-		cid = me.ClientID
+	// Over TCP the server refuses a missing token only at the first request.
+	me, err := cli.WhoAmI(ctx)
+	if err != nil {
+		_ = cli.Close()
+		return nil, err
 	}
-	return &ClientBackend{addr: cli.Addr(), cli: cli, clientID: cid}, nil
+	return &ClientBackend{addr: cli.Addr(), cli: cli, clientID: me.ClientID}, nil
 }
 
 func (b *ClientBackend) ClientID() string { return b.clientID }

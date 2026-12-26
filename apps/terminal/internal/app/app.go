@@ -502,6 +502,7 @@ func NewRoot(opts state.Options, onStore func(*state.Store)) func(cx *core.Scope
 									Position:        core.Absolute,
 									Bottom:          core.Pt(18),
 									Right:           core.Pt(18),
+									MaxWidth:        core.Pt(340),
 									ZIndex:          95,
 									PointerEvents:   core.PointerEventsNone,
 									Direction:       core.Row,
@@ -530,7 +531,10 @@ func NewRoot(opts state.Options, onStore func(*state.Store)) func(cx *core.Scope
 										}
 									},
 								},
-								ui.Textf(store.ToastMessage.Get, 12, ui.Medium, func() core.Color { return store.Palette().Text }),
+								core.View{
+									Style:    core.Style{FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
+									Children: []core.Node{ui.Textf(store.ToastMessage.Get, 12, ui.Medium, func() core.Color { return store.Palette().Text })},
+								},
 							},
 						}
 					},

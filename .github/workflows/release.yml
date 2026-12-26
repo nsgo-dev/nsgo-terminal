@@ -289,4 +289,31 @@ jobs:
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
           generate_release_notes: true
+          body: |
+            ## Security update: everyone should update
+
+            Every TCP and WebSocket connection to a Weft server now needs credentials, also from the same computer: a paired device or the server's token.
+
+            ### Update now
+
+            1. Update both the app and the `weft` CLI. The app starts its server with the installed CLI, so updating only one of them is not enough.
+            2. Run `weft server stop`. A running server keeps the old behavior until it stops. This ends open sessions.
+            3. Open the app, or run `weft server start`.
+
+            If you use the app without the CLI, quit it and open the new version instead.
+
+            Update servers on other computers the same way.
+
+            ### What changes for you
+
+            - The desktop app, the CLI on the same computer, SSH and phones that are already paired work as before.
+            - To connect to a `ws://` or `tcp://` address without pairing, set the same `WEFT_TOKEN` for the server and the client.
+            - To use the web client, list the origin that serves it with `--allow-origin` or `WEFT_ALLOW_ORIGIN`.
+            - Apps that embed `pkg/server` set `Options.Token` or pair devices, and list web origins in `Options.AllowedOrigins`.
+
+            ### Also fixed
+
+            - Wrong pairing codes are limited, and the server's token no longer shows in the process list.
+            - The CLI sends its token to `tcp://` servers.
+            - The app says why it could not connect to a server instead of opening a local shell without a word.
           files: release-assets/*

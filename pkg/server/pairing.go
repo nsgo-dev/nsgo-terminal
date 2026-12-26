@@ -26,12 +26,15 @@ const (
 	pairingTokenRetrievalTTL   = 60 * time.Second
 	pairingPollRetention       = 10 * time.Minute
 	maxPairingHTTPRequestBytes = 64 * 1024
+	// maxPairingCodeGuesses leaves room for typing errors, but not for finding the 6 digits by trying.
+	maxPairingCodeGuesses = 10
 )
 
 type activePairingSession struct {
 	session    protocol.PairingSession
 	secret     string
 	codeDigits string
+	wrongCodes int
 }
 
 type pairPollRecord struct {
@@ -267,10 +270,16 @@ func (m *pairingManager) submitRequest(payload protocol.PairRequestPayload, remo
 		}
 	}
 	if !authorized && strings.TrimSpace(payload.Code) != "" {
+		// The secret in the QR code goes on working, so that guessing cannot keep the user from pairing.
+		if m.active.wrongCodes >= maxPairingCodeGuesses {
+			return protocol.PairRequestResponse{}, protocol.PendingPairRequest{}, http.StatusTooManyRequests, false, fmt.Errorf("too many wrong codes: scan the QR code or start pairing again")
+		}
 		norm := protocol.NormalizePairingCode(payload.Code)
 		if len(norm) == len(m.active.codeDigits) &&
 			subtle.ConstantTimeCompare([]byte(norm), []byte(m.active.codeDigits)) == 1 {
 			authorized = true
+		} else {
+			m.active.wrongCodes++
 		}
 	}
 	if !authorized {
@@ -700,45 +709,7 @@ func randomSixDigitCode() (string, error) {
 	return fmt.Sprintf("%06d", n.Int64()), nil
 }
 
-// --- Server Auth, HTTP Handlers & RPC Handlers for Pairing ---
-
-// validateAuthToken validates a bearer token against the server's static token
-// and persisted paired device tokens. For paired devices, it returns the
-// matching deviceID and updates LastSeen.
-func (s *Server) validateAuthToken(tok string) (deviceID string, ok bool) {
-	tok = strings.TrimSpace(tok)
-	if tok == "" {
-		return "", false
-	}
-	if s.opts.Token != "" && subtle.ConstantTimeCompare([]byte(tok), []byte(s.opts.Token)) == 1 {
-		return "", true
-	}
-	if s.pairing != nil {
-		if dev, matched := s.pairing.matchToken(tok); matched {
-			return dev.DeviceID, true
-		}
-	}
-	return "", false
-}
-
-func isLoopbackRemoteAddr(remoteAddr string) bool {
-	remoteAddr = strings.TrimSpace(remoteAddr)
-	if remoteAddr == "" || remoteAddr == "stdio" {
-		return true
-	}
-	host := remoteAddr
-	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
-		host = h
-	}
-	if idx := strings.IndexByte(host, '%'); idx >= 0 {
-		host = host[:idx]
-	}
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
-}
+// --- HTTP Handlers & RPC Handlers for Pairing ---
 
 func (s *Server) disconnectDevice(deviceID string) {
 	if deviceID == "" {

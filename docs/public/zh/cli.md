@@ -11,7 +11,7 @@ description: Weft 全部命令行子命令、全局连接参数与 JSON 自动�
 | --- | --- | --- |
 | `--socket <path>` | `WEFT_SOCKET` | 指定 Unix Domain Socket 路径 |
 | `-S, --server <uri>` | `WEFT_SERVER` / `WEFT_HOST` | 指定已保存主机名或连接 URI（`unix://`、`tcp://`、`ws://`、`wss://`、`ssh://`） |
-| `--token <secret>` | `WEFT_TOKEN` | 远程服务端认证令牌 |
+| `--token <secret>` | `WEFT_TOKEN` | `tcp://`、`ws://` 与 `wss://` 服务端的令牌，连接本机服务端时同样需要 |
 | `-C, --client <id\|label>` | — | 指定目标客户端 ID 或标签 |
 | `-s, --session <id\|name>` | `WEFT_SESSION` | 指定目标会话 ID、名称或从 1 开始的序号 |
 | `-w, --window <id\|name>` | `WEFT_WINDOW` | 指定目标窗口（标签页）ID、名称或从 1 开始的序号 |
@@ -325,6 +325,8 @@ weft actions --json
 
 ### `weft server`
 管理持久化 Weft 守护进程（`run`、`start`、`status`、`logs`、`stop [--if-idle]`、`stdio`、`pair`、`install`）。
+
+`run` 与 `start` 可用 `--ws ADDRESS` 与 `--tcp ADDRESS` 监听网络。此类客户端需要 `--token` 或 `WEFT_TOKEN` 设置的令牌，或事先完成配对。建议使用 `WEFT_TOKEN`，因为本机其他用户可以看到命令行参数。`--allow-origin ORIGIN`（可重复，或使用 `WEFT_ALLOW_ORIGIN`）允许该来源的网页连接。
 
 `weft server install ssh://USER@HOST [--label NAME] [--binary PATH] [--dry-run]` 自动探测远端平台、将 `weft` 二进制上传到 `~/.local/bin/weft`、执行 `weft server start --daemon` 启动远端服务并在本地注册主机快捷方式。
 

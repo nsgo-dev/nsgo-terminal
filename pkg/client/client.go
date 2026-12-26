@@ -183,6 +183,13 @@ func Dial(ctx context.Context, addr string, opts DialOptions) (*Client, error) {
 	}
 	c := NewFromTransport(transport, opts)
 	c.addr = resolvedAddr
+	// TCP has no headers to carry the token, so the first request does.
+	if parsed, err := ParseAddress(resolvedAddr); err == nil && parsed.Scheme == SchemeTCP && opts.Token != "" {
+		if _, err := c.RawCall(dialCtx, MethodWhoAmI, "", map[string]any{"token": opts.Token}); err != nil {
+			_ = c.Close()
+			return nil, fmt.Errorf("client: authenticate to %s: %w", resolvedAddr, err)
+		}
+	}
 	return c, nil
 }
 

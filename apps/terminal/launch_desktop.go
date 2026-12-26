@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/weft-app/apps/terminal/internal/state"
+	"github.com/nsgo-dev/weft-app/pkg/cli"
 	"github.com/nsgo-dev/weft-app/pkg/client"
 	"github.com/nsgo-dev/weft-app/pkg/server"
 )
@@ -145,9 +146,10 @@ func ensureLocalServer(sockPath, wsAddr, token string) bool {
 			SocketPath:      sockPath,
 			WSAddr:          ws,
 			Token:           token,
+			AllowedOrigins:  cli.SplitOrigins(os.Getenv("WEFT_ALLOW_ORIGIN")),
 			StateDir:        stateDir,
 			RestoreSessions: true,
-			Version:         "0.1.1",
+			Version:         "0.1.2",
 		})
 		if err != nil {
 			return false

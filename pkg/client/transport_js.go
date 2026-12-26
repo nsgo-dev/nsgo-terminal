@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"syscall/js"
 
 	"github.com/coder/websocket"
 	"github.com/nsgo-dev/weft-app/pkg/protocol"
@@ -56,6 +57,15 @@ func dialTransport(ctx context.Context, addr string, opts DialOptions) (ControlT
 	}
 }
 
+// refusedHint tells what to check, since browsers hide from pages why a server refused them.
+func refusedHint() string {
+	origin := "this page's origin"
+	if loc := js.Global().Get("location"); loc.Truthy() {
+		origin = loc.Get("origin").String()
+	}
+	return " (check the token, and that the server was started with --allow-origin " + origin + ")"
+}
+
 func dialWebSocket(ctx context.Context, rawURL, token string) (*websocket.Conn, error) {
 	if token != "" {
 		u, err := url.Parse(rawURL)
@@ -69,7 +79,11 @@ func dialWebSocket(ctx context.Context, rawURL, token string) (*websocket.Conn, 
 	}
 	conn, _, err := websocket.Dial(ctx, rawURL, nil)
 	if err != nil {
-		return nil, fmt.Errorf("client: dial websocket %s: %w", rawURL, err)
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("client: dial websocket %s: %w", withoutQuery(rawURL), ctx.Err())
+		}
+		// The error itself quotes the URL with the token, and says no more than that the connection was closed.
+		return nil, fmt.Errorf("client: %s refused the connection or cannot be reached%s", withoutQuery(rawURL), refusedHint())
 	}
 	conn.SetReadLimit(protocol.MaxFrameSize + protocol.FrameHeaderSize)
 	return conn, nil

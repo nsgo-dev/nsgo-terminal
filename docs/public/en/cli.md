@@ -11,7 +11,7 @@ The `weft` CLI controls local and remote Weft servers over the JSON-RPC control 
 | --- | --- | --- |
 | `--socket <path>` | `WEFT_SOCKET` | Connect to a specific Unix domain socket |
 | `-S, --server <uri>` | `WEFT_SERVER` / `WEFT_HOST` | Connect to a saved host label or URI (`unix://`, `tcp://`, `ws://`, `wss://`, `ssh://`) |
-| `--token <secret>` | `WEFT_TOKEN` | Bearer token for authenticated remote servers |
+| `--token <secret>` | `WEFT_TOKEN` | Token for `tcp://`, `ws://` and `wss://` servers, including those on this computer |
 | `-C, --client <id\|label>` | — | Target client ID or label |
 | `-s, --session <id\|name>` | `WEFT_SESSION` | Target session ID, label, or 1-based index |
 | `-w, --window <id\|name>` | `WEFT_WINDOW` | Target window (tab) ID, label, or 1-based index |
@@ -325,6 +325,8 @@ weft actions --json
 
 ### `weft server`
 Manage the persistent Weft daemon (`run`, `start`, `status`, `logs`, `stop [--if-idle]`, `stdio`, `pair`, `install`).
+
+`run` and `start` take `--ws ADDRESS` and `--tcp ADDRESS` to listen on the network. Clients there need the token set with `--token` or `WEFT_TOKEN`, or must be paired. Prefer `WEFT_TOKEN`, since other users of the computer can read command lines. `--allow-origin ORIGIN` (repeatable, or `WEFT_ALLOW_ORIGIN`) lets web pages from that origin connect.
 
 `weft server install ssh://USER@HOST [--label NAME] [--binary PATH] [--dry-run]` probes the remote host, uploads the `weft` binary to `~/.local/bin/weft`, starts `weft server start --daemon`, and registers the host shortcut locally.
 

@@ -58,6 +58,8 @@ weft server run \
   --ws 0.0.0.0:7502
 ```
 
+所有 WebSocket 与 TCP 连接都需要凭据，来自本机的连接也不例外：可以是已配对的设备，或服务端启动时指定的令牌。请为服务端和客户端设置相同的 `WEFT_TOKEN`，或[逐台配对设备](mobile/)。Unix Socket 与 SSH 不需要凭据。
+
 在桌面端访问远程 Linux/macOS 主机时无需暴露额外端口——`weft --server ssh://user@hostname`（或设置 `WEFT_SERVER=ssh://user@hostname`）会调用本机 OpenSSH 客户端通过 `ssh -T user@hostname weft server stdio` 桥接流量。
 
 ## 创建第一个会话
@@ -95,6 +97,12 @@ go tool nsgo build ./apps/terminal
 
 ```bash
 go tool nsgo run --target wasm ./apps/terminal
+```
+
+服务端会拒绝未知来源的网页。启动时请指定托管客户端的来源（origin），再用 `?server=ws://HOST:7502&token=TOKEN` 打开客户端：
+
+```bash
+WEFT_TOKEN=TOKEN weft server start --ws 0.0.0.0:7502 --allow-origin https://weft.example.com
 ```
 
 ### iOS 与 Android

@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -140,6 +141,9 @@ func dialTransport(ctx context.Context, addr string, opts DialOptions) (ControlT
 	}
 }
 
+// refusedHint is empty because native clients can read why a server refused them.
+func refusedHint() string { return "" }
+
 func dialWebSocket(ctx context.Context, rawURL, token string) (*websocket.Conn, error) {
 	var wsOpts *websocket.DialOptions
 	if token != "" {
@@ -149,9 +153,18 @@ func dialWebSocket(ctx context.Context, rawURL, token string) (*websocket.Conn, 
 			},
 		}
 	}
-	conn, _, err := websocket.Dial(ctx, rawURL, wsOpts)
+	conn, resp, err := websocket.Dial(ctx, rawURL, wsOpts)
 	if err != nil {
-		return nil, fmt.Errorf("client: dial websocket %s: %w", rawURL, err)
+		if resp != nil && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) && resp.Body != nil {
+			if reason, _ := io.ReadAll(io.LimitReader(resp.Body, 1024)); len(bytes.TrimSpace(reason)) > 0 {
+				return nil, fmt.Errorf("client: %s refused the connection: %s", withoutQuery(rawURL), bytes.TrimSpace(reason))
+			}
+		}
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
+		return nil, fmt.Errorf("client: dial websocket %s: %w", withoutQuery(rawURL), err)
 	}
 	conn.SetReadLimit(protocol.MaxFrameSize + protocol.FrameHeaderSize)
 	return conn, nil

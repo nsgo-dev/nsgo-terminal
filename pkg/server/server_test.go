@@ -221,17 +221,12 @@ func TestServerWebSocketAndTCPTokenAuth(t *testing.T) {
 		return strings.Contains(term.Text(), "WS_STREAM_OK")
 	})
 
-	// 3. TCP with wrong token fails on Bootstrap; valid token succeeds.
-	badTCP, err := client.Dial(ctx, "tcp://"+srv.TCPAddr(), client.DialOptions{
+	// 3. TCP with wrong token fails; valid token succeeds.
+	if _, err := client.Dial(ctx, "tcp://"+srv.TCPAddr(), client.DialOptions{
 		Token:   "wrong-token",
 		Timeout: 3 * time.Second,
-	})
-	if err != nil {
-		t.Fatalf("TCP dial: %v", err)
-	}
-	defer badTCP.Close()
-	if _, err := badTCP.Bootstrap(ctx, client.BootstrapParams{}); err == nil {
-		t.Fatalf("expected TCP bootstrap with wrong token to fail")
+	}); err == nil {
+		t.Fatalf("expected TCP dial with wrong token to fail")
 	}
 
 	goodTCP, err := client.Dial(ctx, "tcp://"+srv.TCPAddr(), client.DialOptions{

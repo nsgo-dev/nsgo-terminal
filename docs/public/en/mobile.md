@@ -15,7 +15,7 @@ Desktop-to-mobile pairing uses a short-lived pairing session backed by a **6-dig
 4. Both screens display the same **6-digit verification code**. Once you click **Approve** on desktop (or run `weft pair confirm`), the server mints a dedicated revocable bearer token for that phone and saves it on the device.
 
 :::note[Short-Lived Pairing Window]
-Pairing QR codes expire automatically (default 5 minutes). If a code expires before you scan it, click **Refresh QR** in the desktop modal or run `weft pair open` again to generate a fresh challenge.
+Pairing QR codes expire automatically (default 5 minutes). If a code expires before you scan it, click **Refresh QR** in the desktop modal or run `weft pair open` again to generate a fresh challenge. Do the same after 10 wrong verification codes; the QR code keeps working.
 :::
 
 ## Step 1: Open Pairing on Desktop
@@ -46,7 +46,7 @@ Switch to the **Devices** tab in the mobile app (or scan directly with your syst
 - **Native Camera Deep Link**: Point your iPhone or Android camera at the desktop QR code and tap the `weft://pair?...` banner to jump straight into pairing confirmation.
 - **In-App QR Scanner**: Open **Devices → Scan QR Code** and frame the desktop QR code.
 - **Manual Pairing**: Paste a `weft://pair?...` URI, or enter your server address plus the 6-digit pairing code.
-- **Direct `ws://` / `wss://` + Token Connect**: Enter a `ws://` or `wss://` server URL in the address field and leave the second field empty (or paste a static bearer token instead of a 6-digit code) to connect directly and save the host.
+- **Direct `ws://` / `wss://` + Token Connect**: Enter a `ws://` or `wss://` server URL in the address field and paste the server's static bearer token instead of a 6-digit code to connect directly and save the host.
 
 ## Step 3: Verify & Approve
 
