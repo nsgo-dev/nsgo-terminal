@@ -496,6 +496,68 @@ func TestShortcutsBelongToTheFocusedWorkspace(t *testing.T) {
 	}
 }
 
+func TestSelectedTextOfAPane(t *testing.T) {
+	d := newDaemon()
+	var w *Workspace
+	var quoted []string
+	offered := 0
+	a := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		w = New(cx, Options{Open: d.open, Commands: []Command{{
+			ID: "quote", Title: func() string { return "Quote" }, Shortcut: "ctrl+alt+q",
+			Disabled: func(p Pane) bool { return w.SelectedText(p.ID) == "" },
+			Run:      func(p Pane) { quoted = append(quoted, w.SelectedText(p.ID)) },
+		}}})
+		return core.View{Style: core.Style{Width: core.Pct(100), Height: core.Pct(100)}, Children: []core.Node{
+			core.Show{
+				When: func() bool { p, ok := w.Focused(); return ok && w.Selected(p.ID) },
+				Then: func(*core.Scope) core.Node { offered++; return core.Text{Content: "Quote it"} },
+			},
+			w.View(),
+		}}
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS}), nsgotest.Size(1000, 700), nsgotest.Locale("en-US"))
+	live(t, a, w, 1)
+	p, _ := w.Focused()
+	a.WaitUntil(wait, func() bool { return shows(w, p.ID, "hello from s1") })
+	w.Focus()
+	a.Settle()
+	menuItem := func() nsgotest.MenuItem {
+		t.Helper()
+		a.RightClick("id:terminal-active")
+		i := slices.IndexFunc(a.PopupMenu, func(it nsgotest.MenuItem) bool { return it.Label == "Quote" })
+		if i < 0 {
+			t.Fatalf("the menu has no command: %+v", a.PopupMenu)
+		}
+		item := a.PopupMenu[i]
+		a.ClosePopup()
+		return item
+	}
+
+	if got := w.SelectedText(p.ID); got != "" || !menuItem().Disabled {
+		t.Fatalf("%q is selected before anything was", got)
+	}
+	w.Focus()
+	a.Settle()
+	a.Key("ctrl+alt+q")
+	if len(quoted) != 0 {
+		t.Fatal("a disabled command ran")
+	}
+
+	w.Do(SelectAll)
+	a.WaitFor("text:Quote it", wait)
+	if menuItem().Disabled {
+		t.Fatal("the command is disabled with a selection")
+	}
+	w.Focus()
+	a.Settle()
+	a.Key("ctrl+alt+q")
+	if len(quoted) != 1 || strings.TrimSpace(quoted[0]) != "hello from s1" || offered != 1 {
+		t.Fatalf("quoted %q, offered %d times", quoted, offered)
+	}
+	if got := w.SelectedText("gone"); got != "" || w.Selected("gone") {
+		t.Fatalf("a pane that does not exist has %q selected", got)
+	}
+}
+
 func TestDisabledFeatures(t *testing.T) {
 	d := newDaemon()
 	a, w := start(t, Options{Open: d.open, AutoFocus: true, Disable: FeatureTabBar | FeatureTabs | FeatureSplits | FeatureFind})
