@@ -1,0 +1,160 @@
+package server
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+)
+
+func refSliceLines(text string, rows int, scrollback bool, maxLines int, trim bool) string {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	lines := strings.Split(text, "\n")
+	if trim {
+		for i := range lines {
+			lines[i] = strings.TrimRight(lines[i], " \t")
+		}
+		for len(lines) > 0 && lines[len(lines)-1] == "" {
+			lines = lines[:len(lines)-1]
+		}
+	}
+	if maxLines > 0 && len(lines) > maxLines {
+		lines = lines[len(lines)-maxLines:]
+	} else if !scrollback && maxLines == 0 && rows > 0 && len(lines) > rows {
+		lines = lines[len(lines)-rows:]
+	}
+	return strings.Join(lines, "\n")
+}
+
+func TestSliceLinesParity(t *testing.T) {
+	inputs := []string{
+		"",
+		"\n",
+		"\r\n",
+		"   \t\r\n  \n",
+		"single",
+		"single   \t",
+		"a\r",
+		"a\r \r\n",
+		"a\r\nb\r\nc\r\n",
+		"a  \r\nb\t\r\n   \r\n\r\n",
+		"line1\nline2  \n\nline4\t\n  \n",
+		"line1\r\nline2\rbar\r\nline3   \t\r\n\t \r\n",
+	}
+	for _, in := range inputs {
+		for _, rows := range []int{0, 1, 2, 5} {
+			for _, scrollback := range []bool{false, true} {
+				for _, maxLines := range []int{0, 1, 2, 4} {
+					for _, trim := range []bool{false, true} {
+						got := sliceLines(in, rows, scrollback, maxLines, trim)
+						want := refSliceLines(in, rows, scrollback, maxLines, trim)
+						if got != want {
+							t.Fatalf("sliceLines(%q, rows=%d, sb=%v, max=%d, trim=%v) = %q, want %q",
+								in, rows, scrollback, maxLines, trim, got, want)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func refScrollbackTail(raw string, maxLines, maxBytes int) string {
+	text := strings.ReplaceAll(raw, "\r\n", "\n")
+	lines := strings.Split(text, "\n")
+	for len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) == "" {
+		lines = lines[:len(lines)-1]
+	}
+	if maxLines > 0 && len(lines) > maxLines {
+		lines = lines[len(lines)-maxLines:]
+	}
+	out := strings.Join(lines, "\n")
+	if maxBytes > 0 && len(out) > maxBytes {
+		out = out[len(out)-maxBytes:]
+	}
+	return out
+}
+
+func TestScrollbackTailParity(t *testing.T) {
+	inputs := []string{
+		"",
+		"   \r\n\t\n",
+		"hello",
+		"line1\r\nline2\r\nline3\r\n\r\n  \r\n",
+		"a\nb\nc\nd\ne\nf\n",
+		"short\r\nlonger line here 1234567890\r\nend line   \r\n   ",
+	}
+	for _, in := range inputs {
+		for _, ml := range []int{0, 1, 2, 5} {
+			for _, mb := range []int{0, 5, 12, 100} {
+				got := scrollbackTailFromText(in, ml, mb)
+				want := refScrollbackTail(in, ml, mb)
+				if got != want {
+					t.Fatalf("scrollbackTailFromText(%q, %d, %d) = %q, want %q", in, ml, mb, got, want)
+				}
+			}
+		}
+	}
+}
+
+func TestSearchTerminalTextParity(t *testing.T) {
+	text := "Alpha line 1\r\nERROR: boom  \r\ninfo: ok\nerror: second\n中文测试 Café\n"
+	matches, total, err := searchTerminalText(text, "ERROR", false, false, 1)
+	if err != nil {
+		t.Fatalf("search ascii fold: %v", err)
+	}
+	if total != 2 || len(matches) != 1 || matches[0]["line"] != 2 || matches[0]["text"] != "ERROR: boom" {
+		t.Fatalf("unexpected ascii fold search: total=%d matches=%+v", total, matches)
+	}
+
+	matches, total, err = searchTerminalText(text, "ERROR", false, true, 10)
+	if err != nil || total != 1 || len(matches) != 1 || matches[0]["line"] != 2 {
+		t.Fatalf("unexpected case-sensitive search: total=%d matches=%+v err=%v", total, matches, err)
+	}
+
+	matches, total, err = searchTerminalText(text, "café", false, false, 10)
+	if err != nil || total != 1 || len(matches) != 1 || matches[0]["line"] != 5 {
+		t.Fatalf("unexpected unicode fold search: total=%d matches=%+v err=%v", total, matches, err)
+	}
+
+	matches, total, err = searchTerminalText(text, `error:\s+\w+`, true, false, 10)
+	if err != nil || total != 2 || len(matches) != 2 {
+		t.Fatalf("unexpected regex search: total=%d matches=%+v err=%v", total, matches, err)
+	}
+}
+
+func TestEncodeKeyFallbackParity(t *testing.T) {
+	cases := []struct {
+		in   string
+		want []byte
+	}{
+		{"", nil},
+		{"+", []byte("+")},
+		{"enter", []byte("\r")},
+		{"ctrl+c", []byte{0x03}},
+		{"ctrl+alt+c", []byte{0x1b, 0x03}},
+		{"alt+x", []byte{0x1b, 'x'}},
+		{"shift+tab", []byte("\x1b[Z")},
+		{"ctrl+backspace", []byte{0x08}},
+		{"backspace", []byte{0x7f}},
+		{"ctrl+space", []byte{0x00}},
+		{"up", []byte("\x1b[A")},
+		{"shift+up", []byte("\x1b[1;2A")},
+		{"ctrl+alt+left", []byte("\x1b[1;7D")},
+		{"delete", []byte("\x1b[3~")},
+		{"ctrl+delete", []byte("\x1b[3;5~")},
+		{"f1", []byte("\x1bOP")},
+		{"shift+f1", []byte("\x1b[1;2P")},
+		{"f5", []byte("\x1b[15~")},
+		{"alt+f12", []byte("\x1b[24;3~")},
+		{"ctrl++", []byte("+")},
+		{"shift+a", []byte("A")},
+		{"中", []byte("中")},
+		{"unknown-long-key", nil},
+	}
+	for _, tc := range cases {
+		got := encodeKeyFallback(tc.in)
+		if !bytes.Equal(got, tc.want) {
+			t.Fatalf("encodeKeyFallback(%q) = %x, want %x", tc.in, got, tc.want)
+		}
+	}
+}

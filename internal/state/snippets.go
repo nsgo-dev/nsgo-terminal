@@ -183,7 +183,16 @@ func ShellQuotePath(path string) string {
 
 // FormatDroppedPaths converts dropped file:// URLs or raw paths into a space-separated POSIX-escaped string.
 func FormatDroppedPaths(uris []string) string {
-	var parts []string
+	if len(uris) == 0 {
+		return ""
+	}
+	total := 0
+	for _, u := range uris {
+		total += len(u) + 3
+	}
+	var b strings.Builder
+	b.Grow(total)
+	wrote := false
 	for _, raw := range uris {
 		raw = strings.TrimSpace(raw)
 		if raw == "" {
@@ -191,7 +200,14 @@ func FormatDroppedPaths(uris []string) string {
 		}
 		path := raw
 		if strings.HasPrefix(raw, "file://") {
-			if u, err := url.Parse(raw); err == nil && u.Path != "" {
+			rest := raw[len("file://"):]
+			// Fast path for local file:///path without percent-encoding or query/fragment.
+			if strings.HasPrefix(rest, "/") && strings.IndexAny(rest, "%?#") < 0 {
+				path = rest
+				if len(path) >= 3 && path[0] == '/' && path[2] == ':' {
+					path = path[1:] // file:///C:/dir is C:/dir on Windows.
+				}
+			} else if u, err := url.Parse(raw); err == nil && u.Path != "" {
 				path = u.Path
 				if len(path) >= 3 && path[0] == '/' && path[2] == ':' {
 					path = path[1:] // file:///C:/dir is C:/dir on Windows.
@@ -200,7 +216,43 @@ func FormatDroppedPaths(uris []string) string {
 				}
 			}
 		}
-		parts = append(parts, ShellQuotePath(path))
+		if wrote {
+			b.WriteByte(' ')
+		}
+		writeShellQuotedPath(&b, path)
+		wrote = true
 	}
-	return strings.Join(parts, " ")
+	return b.String()
+}
+
+func writeShellQuotedPath(b *strings.Builder, path string) {
+	if path == "" {
+		b.WriteString("''")
+		return
+	}
+	safe := true
+	for i := 0; i < len(path); i++ {
+		c := path[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '/' || c == '.' || c == '_' || c == '-' || c == ':' || c == '+' || c == '@' || c == '~') {
+			safe = false
+			break
+		}
+	}
+	if safe {
+		b.WriteString(path)
+		return
+	}
+	b.WriteByte('\'')
+	for rest := path; ; {
+		idx := strings.IndexByte(rest, '\'')
+		if idx < 0 {
+			b.WriteString(rest)
+			break
+		}
+		b.WriteString(rest[:idx])
+		b.WriteString(`'\''`)
+		rest = rest[idx+1:]
+	}
+	b.WriteByte('\'')
 }

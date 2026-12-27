@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/nsgo-dev/nsgo-terminal/internal/motion"
 	"github.com/nsgo-dev/nsgo-terminal/internal/state"
@@ -96,6 +97,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 		store.Rev.Get()
 		tr := store.Strings()
 		q := strings.ToLower(strings.TrimSpace(query.Get()))
+		qASCII := isASCIIString(q)
 		dark := store.IsDark()
 		var out []entry
 		seq := 0
@@ -107,7 +109,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 				out = append(out, e)
 				return
 			}
-			sc, ok := FuzzyScore(q, e.Title, e.Subtitle, e.Group)
+			sc, ok := fuzzyScoreLower(q, qASCII, e.Title, e.Subtitle, e.Group)
 			if ok {
 				e.score = sc
 				e.order = seq
@@ -363,8 +365,9 @@ func (v View) Render(cx *core.Scope) core.Node {
 				score int
 			}
 			var matched []themeMatch
+			themeGroup := tr.GroupThemes + " theme"
 			for _, name := range theme.GhosttyThemes() {
-				if sc, ok := FuzzyScore(q, name, "", tr.GroupThemes+" theme"); ok {
+				if sc, ok := fuzzyScoreLower(q, qASCII, name, "", themeGroup); ok {
 					matched = append(matched, themeMatch{name: name, score: sc})
 				}
 			}
@@ -885,13 +888,34 @@ func formatShortcut(s string) string {
 // FuzzyScore evaluates how well query matches an entry's title, subtitle, and group.
 // Higher scores rank closer matches (exact > prefix > acronym/word-boundary > contiguous > scattered).
 func FuzzyScore(query, title, subtitle, group string) (int, bool) {
-	q := strings.ToLower(strings.TrimSpace(query))
+	trimmed := strings.TrimSpace(query)
+	if trimmed == "" {
+		return 0, true
+	}
+	if isASCIIString(trimmed) {
+		var qBuf [128]byte
+		if len(trimmed) <= len(qBuf) {
+			for i := 0; i < len(trimmed); i++ {
+				qBuf[i] = lowerASCIIByte(trimmed[i])
+			}
+			return fuzzyScoreLowerASCIIBytes(qBuf[:len(trimmed)], title, subtitle, group)
+		}
+		return fuzzyScoreLower(strings.ToLower(trimmed), true, title, subtitle, group)
+	}
+	return fuzzyScoreLower(strings.ToLower(trimmed), false, title, subtitle, group)
+}
+
+func fuzzyScoreLower(q string, qASCII bool, title, subtitle, group string) (int, bool) {
 	if q == "" {
 		return 0, true
 	}
+	if qASCII && len(q) <= 128 {
+		var qBuf [128]byte
+		copy(qBuf[:], q)
+		return fuzzyScoreLowerASCIIBytes(qBuf[:len(q)], title, subtitle, group)
+	}
 	best := -1
 	if sc, ok := scoreField(q, title); ok {
-		// Title matches take clear precedence over subtitle or group matches.
 		best = sc + 200
 	}
 	if subtitle != "" {
@@ -913,6 +937,239 @@ func FuzzyScore(query, title, subtitle, group string) (int, bool) {
 		return 0, false
 	}
 	return best, true
+}
+
+func fuzzyScoreLowerASCIIBytes(q []byte, title, subtitle, group string) (int, bool) {
+	best := -1
+	if sc, ok := scoreFieldASCII(q, title); ok {
+		// Title matches take clear precedence over subtitle or group matches.
+		best = sc + 200
+	}
+	if subtitle != "" {
+		if sc, ok := scoreFieldASCII(q, subtitle); ok && sc+60 > best {
+			best = sc + 60
+		}
+	}
+	if group != "" {
+		if sc, ok := scoreFieldASCII(q, group); ok && sc > best {
+			best = sc
+		}
+	}
+	if best < 0 && (subtitle != "" || group != "") {
+		combLen := len(title) + len(subtitle) + len(group) + 2
+		if combLen <= 256 && isASCIIString(title) && isASCIIString(subtitle) && isASCIIString(group) {
+			var comb [256]byte
+			n := copy(comb[:], title)
+			comb[n] = ' '
+			n++
+			n += copy(comb[n:], subtitle)
+			comb[n] = ' '
+			n++
+			n += copy(comb[n:], group)
+			if sc, ok := scoreFieldASCIIBytes(q, comb[:n]); ok {
+				best = sc - 20
+			}
+		} else if sc, ok := scoreField(string(q), title+" "+subtitle+" "+group); ok {
+			best = sc - 20
+		}
+	}
+	if best < 0 {
+		return 0, false
+	}
+	return best, true
+}
+
+func scoreFieldASCII(q []byte, target string) (int, bool) {
+	if len(target) < len(q) {
+		return 0, false
+	}
+	if !isASCIIString(target) {
+		return scoreField(string(q), target)
+	}
+	qLen := len(q)
+	tLen := len(target)
+
+	// Prefix / exact check in one scan.
+	prefix := true
+	for i := 0; i < qLen; i++ {
+		if lowerASCIIByte(target[i]) != q[i] {
+			prefix = false
+			break
+		}
+	}
+	if prefix {
+		if tLen == qLen {
+			return 1000, true
+		}
+		return 850 - min(tLen-qLen, 80), true
+	}
+
+	if idx := indexFoldASCIIString(target, q); idx >= 0 {
+		bonus := 0
+		if idx > 0 && isWordBoundaryByte(target[idx-1]) {
+			bonus = 80
+		}
+		return 650 + bonus - min(idx*2, 100), true
+	}
+
+	qi := 0
+	score := 200
+	prevIdx := -2
+	for ti := 0; ti < tLen; ti++ {
+		if lowerASCIIByte(target[ti]) != q[qi] {
+			continue
+		}
+		if ti == 0 || isWordBoundaryByte(target[ti-1]) {
+			score += 36
+		}
+		if ti == prevIdx+1 {
+			score += 24
+		} else if prevIdx >= 0 {
+			score -= min(ti-prevIdx-1, 12)
+		}
+		prevIdx = ti
+		qi++
+		if qi == qLen {
+			score -= min(tLen-qLen, 60)
+			return score, true
+		}
+	}
+	return 0, false
+}
+
+func scoreFieldASCIIBytes(q, target []byte) (int, bool) {
+	qLen := len(q)
+	tLen := len(target)
+	if tLen < qLen {
+		return 0, false
+	}
+	prefix := true
+	for i := 0; i < qLen; i++ {
+		if lowerASCIIByte(target[i]) != q[i] {
+			prefix = false
+			break
+		}
+	}
+	if prefix {
+		if tLen == qLen {
+			return 1000, true
+		}
+		return 850 - min(tLen-qLen, 80), true
+	}
+	if idx := indexFoldASCIIBytes(target, q); idx >= 0 {
+		bonus := 0
+		if idx > 0 && isWordBoundaryByte(target[idx-1]) {
+			bonus = 80
+		}
+		return 650 + bonus - min(idx*2, 100), true
+	}
+	qi := 0
+	score := 200
+	prevIdx := -2
+	for ti := 0; ti < tLen; ti++ {
+		if lowerASCIIByte(target[ti]) != q[qi] {
+			continue
+		}
+		if ti == 0 || isWordBoundaryByte(target[ti-1]) {
+			score += 36
+		}
+		if ti == prevIdx+1 {
+			score += 24
+		} else if prevIdx >= 0 {
+			score -= min(ti-prevIdx-1, 12)
+		}
+		prevIdx = ti
+		qi++
+		if qi == qLen {
+			score -= min(tLen-qLen, 60)
+			return score, true
+		}
+	}
+	return 0, false
+}
+
+func indexFoldASCIIString(s string, lowerNeedle []byte) int {
+	nLen := len(lowerNeedle)
+	if nLen == 0 {
+		return 0
+	}
+	last := len(s) - nLen
+	b0 := lowerNeedle[0]
+	upper0 := b0
+	if b0 >= 'a' && b0 <= 'z' {
+		upper0 = b0 - ('a' - 'A')
+	}
+	for i := 0; i <= last; i++ {
+		c := s[i]
+		if c != b0 && c != upper0 {
+			continue
+		}
+		matched := true
+		for j := 1; j < nLen; j++ {
+			if lowerASCIIByte(s[i+j]) != lowerNeedle[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return i
+		}
+	}
+	return -1
+}
+
+func indexFoldASCIIBytes(s, lowerNeedle []byte) int {
+	nLen := len(lowerNeedle)
+	if nLen == 0 {
+		return 0
+	}
+	last := len(s) - nLen
+	b0 := lowerNeedle[0]
+	upper0 := b0
+	if b0 >= 'a' && b0 <= 'z' {
+		upper0 = b0 - ('a' - 'A')
+	}
+	for i := 0; i <= last; i++ {
+		c := s[i]
+		if c != b0 && c != upper0 {
+			continue
+		}
+		matched := true
+		for j := 1; j < nLen; j++ {
+			if lowerASCIIByte(s[i+j]) != lowerNeedle[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return i
+		}
+	}
+	return -1
+}
+
+func isASCIIString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+func lowerASCIIByte(b byte) byte {
+	if b >= 'A' && b <= 'Z' {
+		return b + ('a' - 'A')
+	}
+	return b
+}
+
+func isWordBoundaryByte(b byte) bool {
+	switch b {
+	case ' ', '\t', '\n', '\v', '\f', '\r', '-', '_', '/', '.', ':':
+		return true
+	}
+	return false
 }
 
 func scoreField(q, target string) (int, bool) {

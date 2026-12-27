@@ -971,8 +971,15 @@ func statusLabel(store *state.Store, st protocol.ProgramStatus) string {
 		stateText = tr.StatusDone
 	}
 	msg := strings.TrimSpace(st.Message)
-	if r := []rune(msg); len(r) > 24 {
-		msg = string(r[:24]) + "…"
+	if len(msg) > 24 {
+		runes := 0
+		for i := range msg {
+			if runes == 24 {
+				msg = msg[:i] + "…"
+				break
+			}
+			runes++
+		}
 	}
 
 	var base string

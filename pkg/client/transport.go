@@ -84,6 +84,12 @@ type DataConn interface {
 	Close() error
 }
 
+// FrameIntoReader is optionally implemented by DataConn implementations to read
+// binary frames directly into caller-provided buffers without per-frame allocations.
+type FrameIntoReader interface {
+	ReadFrameInto(dst []byte) (byte, []byte, error)
+}
+
 // ParsedAddr holds a normalized Weft server address.
 type ParsedAddr struct {
 	Scheme TransportScheme
@@ -278,6 +284,12 @@ func (d *framedDataConn) ReadFrame() (byte, []byte, error) {
 	return protocol.ReadFrame(d.r)
 }
 
+func (d *framedDataConn) ReadFrameInto(dst []byte) (byte, []byte, error) {
+	d.readMu.Lock()
+	defer d.readMu.Unlock()
+	return protocol.ReadFrameInto(d.r, dst)
+}
+
 func (d *framedDataConn) Close() error {
 	var err error
 	d.closeOnce.Do(func() {
@@ -380,6 +392,7 @@ type wsDataConn struct {
 	cancel    context.CancelFunc
 	reader    *wsBinaryStreamReader
 	writeMu   sync.Mutex
+	writeBuf  []byte
 	readMu    sync.Mutex
 	closeOnce sync.Once
 }
@@ -400,20 +413,36 @@ func (d *wsDataConn) WriteFrame(typ byte, payload []byte) error {
 	if len(payload) > protocol.MaxFrameSize {
 		return protocol.ErrFrameTooLarge
 	}
-	frame := make([]byte, protocol.FrameHeaderSize+len(payload))
+	need := protocol.FrameHeaderSize + len(payload)
+
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
+	if cap(d.writeBuf) < need {
+		d.writeBuf = make([]byte, need)
+	}
+	frame := d.writeBuf[:need]
 	frame[0] = typ
 	binary.BigEndian.PutUint32(frame[1:protocol.FrameHeaderSize], uint32(len(payload)))
 	copy(frame[protocol.FrameHeaderSize:], payload)
 
-	d.writeMu.Lock()
-	defer d.writeMu.Unlock()
-	return d.conn.Write(d.ctx, websocket.MessageBinary, frame)
+	err := d.conn.Write(d.ctx, websocket.MessageBinary, frame)
+	if cap(d.writeBuf) > 64*1024 {
+		d.writeBuf = nil
+	}
+	return err
 }
 
 func (d *wsDataConn) ReadFrame() (byte, []byte, error) {
 	d.readMu.Lock()
 	defer d.readMu.Unlock()
 	return protocol.ReadFrame(d.reader)
+}
+
+func (d *wsDataConn) ReadFrameInto(dst []byte) (byte, []byte, error) {
+	d.readMu.Lock()
+	defer d.readMu.Unlock()
+	return protocol.ReadFrameInto(d.reader, dst)
 }
 
 func (d *wsDataConn) Close() error {

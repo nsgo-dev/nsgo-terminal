@@ -1,7 +1,6 @@
 package client
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -34,9 +33,10 @@ func (e *StreamError) Error() string {
 // io.ReadWriteCloser + Resize/ResizePixels connection suitable for NSGo's
 // base/terminal.Options{Conn: mc, ResizeByConn: true}.
 type MirrorConn struct {
-	conn DataConn
+	conn   DataConn
+	into   FrameIntoReader
+	readMu sync.Mutex
 
-	readMu  sync.Mutex
 	readBuf []byte
 	readOff int
 
@@ -60,7 +60,8 @@ func (m *MirrorConn) SetResizeHandler(fn func(cols, rows int)) {
 
 // NewMirrorConn wraps an already-connected binary DataConn as a MirrorConn.
 func NewMirrorConn(conn DataConn) *MirrorConn {
-	return &MirrorConn{conn: conn}
+	into, _ := conn.(FrameIntoReader)
+	return &MirrorConn{conn: conn, into: into}
 }
 
 // OpenMirror requests a one-time terminal mirror ticket for blockID, opens the
@@ -88,7 +89,16 @@ func (m *MirrorConn) Read(p []byte) (int, error) {
 	defer m.readMu.Unlock()
 
 	for m.readOff >= len(m.readBuf) {
-		typ, payload, err := m.conn.ReadFrame()
+		var (
+			typ     byte
+			payload []byte
+			err     error
+		)
+		if m.into != nil {
+			typ, payload, err = m.into.ReadFrameInto(p)
+		} else {
+			typ, payload, err = m.conn.ReadFrame()
+		}
 		if err != nil {
 			return 0, err
 		}
@@ -96,6 +106,10 @@ func (m *MirrorConn) Read(p []byte) (int, error) {
 		case protocol.FrameData:
 			if len(payload) == 0 {
 				continue
+			}
+			// Zero-copy fast path when ReadFrameInto filled p directly.
+			if len(payload) <= len(p) && &payload[0] == &p[0] {
+				return len(payload), nil
 			}
 			m.readBuf = payload
 			m.readOff = 0
@@ -158,22 +172,16 @@ func (m *MirrorConn) Write(p []byte) (int, error) {
 	return written, nil
 }
 
-// ResizePixels sends a protocol.FrameResize frame encoded via protocol.WriteResizeFrame.
+// ResizePixels sends a protocol.FrameResize frame encoded via protocol.AppendResizePayload.
 func (m *MirrorConn) ResizePixels(cols, rows, cellWidth, cellHeight int) error {
-	var buf bytes.Buffer
-	if err := protocol.WriteResizeFrame(&buf, protocol.ResizePayload{
+	var buf [96]byte
+	payload := protocol.AppendResizePayload(buf[:0], protocol.ResizePayload{
 		Cols:  cols,
 		Rows:  rows,
 		CellW: cellWidth,
 		CellH: cellHeight,
-	}); err != nil {
-		return err
-	}
-	raw := buf.Bytes()
-	if len(raw) < protocol.FrameHeaderSize {
-		return fmt.Errorf("client: invalid encoded resize frame")
-	}
-	return m.writeFrame(raw[0], raw[protocol.FrameHeaderSize:])
+	})
+	return m.writeFrame(protocol.FrameResize, payload)
 }
 
 // Resize sends a protocol.FrameResize frame without pixel dimensions.
@@ -206,9 +214,10 @@ func (m *MirrorConn) writeFrame(typ byte, payload []byte) error {
 // ByteStream wraps a framed binary stream speaking protocol.ProtocolDataBytesV1
 // for file transfers (weft cp) and port-forwarding tunnels (weft forward).
 type ByteStream struct {
-	conn DataConn
+	conn   DataConn
+	into   FrameIntoReader
+	readMu sync.Mutex
 
-	readMu  sync.Mutex
 	readBuf []byte
 	readOff int
 
@@ -220,7 +229,8 @@ type ByteStream struct {
 
 // NewByteStream wraps an already-connected binary DataConn as a ByteStream.
 func NewByteStream(conn DataConn) *ByteStream {
-	return &ByteStream{conn: conn}
+	into, _ := conn.(FrameIntoReader)
+	return &ByteStream{conn: conn, into: into}
 }
 
 // OpenByteStream dials a binary data stream for ticket using protocol.ProtocolDataBytesV1.
@@ -242,7 +252,16 @@ func (s *ByteStream) Read(p []byte) (int, error) {
 	defer s.readMu.Unlock()
 
 	for s.readOff >= len(s.readBuf) {
-		typ, payload, err := s.conn.ReadFrame()
+		var (
+			typ     byte
+			payload []byte
+			err     error
+		)
+		if s.into != nil {
+			typ, payload, err = s.into.ReadFrameInto(p)
+		} else {
+			typ, payload, err = s.conn.ReadFrame()
+		}
 		if err != nil {
 			return 0, err
 		}
@@ -250,6 +269,9 @@ func (s *ByteStream) Read(p []byte) (int, error) {
 		case protocol.FrameData:
 			if len(payload) == 0 {
 				continue
+			}
+			if len(payload) <= len(p) && &payload[0] == &p[0] {
+				return len(payload), nil
 			}
 			s.readBuf = payload
 			s.readOff = 0

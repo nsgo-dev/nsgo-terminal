@@ -54,6 +54,57 @@ func TestCopyModeSelectionAndUnicode(t *testing.T) {
 	if cm2.Col != 3 {
 		t.Fatalf("$ on 4-rune line: col = %d, want 3", cm2.Col)
 	}
+
+	// Single-line visual selection with Unicode.
+	cmSingle := &state.CopyModeState{
+		Active:    true,
+		Mode:      "visual",
+		Lines:     []string{"abc 你好世界 xyz"},
+		AnchorRow: 0,
+		AnchorCol: 4,
+		Row:       0,
+		Col:       7,
+	}
+	if got := extractSelection(cmSingle); got != "你好世界" {
+		t.Fatalf("single-line visual = %q, want %q", got, "你好世界")
+	}
+
+	// Word motions w / b across Unicode and line boundaries.
+	cmWord := &state.CopyModeState{
+		Active: true,
+		Mode:   "normal",
+		Lines:  []string{"foo  你好  bar", "next"},
+		Row:    0,
+		Col:    0,
+	}
+	HandleCopyModeKey(cmWord, "w")
+	if cmWord.Row != 0 || cmWord.Col != 5 {
+		t.Fatalf("w #1: (%d,%d), want (0,5)", cmWord.Row, cmWord.Col)
+	}
+	HandleCopyModeKey(cmWord, "w")
+	if cmWord.Row != 0 || cmWord.Col != 9 {
+		t.Fatalf("w #2: (%d,%d), want (0,9)", cmWord.Row, cmWord.Col)
+	}
+	HandleCopyModeKey(cmWord, "w")
+	if cmWord.Row != 1 || cmWord.Col != 0 {
+		t.Fatalf("w #3 wrap: (%d,%d), want (1,0)", cmWord.Row, cmWord.Col)
+	}
+	HandleCopyModeKey(cmWord, "b")
+	if cmWord.Row != 0 || cmWord.Col != 11 {
+		t.Fatalf("b #1 wrap: (%d,%d), want (0,11)", cmWord.Row, cmWord.Col)
+	}
+	HandleCopyModeKey(cmWord, "b")
+	if cmWord.Row != 0 || cmWord.Col != 9 {
+		t.Fatalf("b #2: (%d,%d), want (0,9)", cmWord.Row, cmWord.Col)
+	}
+	HandleCopyModeKey(cmWord, "b")
+	if cmWord.Row != 0 || cmWord.Col != 5 {
+		t.Fatalf("b #3: (%d,%d), want (0,5)", cmWord.Row, cmWord.Col)
+	}
+	HandleCopyModeKey(cmWord, "b")
+	if cmWord.Row != 0 || cmWord.Col != 0 {
+		t.Fatalf("b #4: (%d,%d), want (0,0)", cmWord.Row, cmWord.Col)
+	}
 }
 
 func BenchmarkCopyModeMotion(b *testing.B) {

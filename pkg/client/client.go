@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -15,6 +16,12 @@ import (
 
 	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
 )
+
+var respChanPool = sync.Pool{
+	New: func() any {
+		return make(chan *protocol.Message, 1)
+	},
+}
 
 // Weft JSON-RPC method names shared between pkg/client and pkg/server.
 const (
@@ -465,17 +472,18 @@ func (c *Client) RawCall(ctx context.Context, method, sessionID string, params a
 		return nil, err
 	}
 
-	id := fmt.Sprintf("req-%d", c.reqSeq.Add(1))
+	id := "req-" + strconv.FormatUint(c.reqSeq.Add(1), 10)
 	req, err := protocol.NewRequest(id, method, sessionID, params)
 	if err != nil {
 		return nil, err
 	}
 
-	ch := make(chan *protocol.Message, 1)
+	ch := respChanPool.Get().(chan *protocol.Message)
 	c.mu.Lock()
 	if c.isClosed {
 		err := c.closeErr
 		c.mu.Unlock()
+		respChanPool.Put(ch)
 		if err == nil {
 			err = ErrClientClosed
 		}
@@ -498,6 +506,8 @@ func (c *Client) RawCall(ctx context.Context, method, sessionID string, params a
 		if !ok || resp == nil {
 			return nil, c.closedError()
 		}
+		// readLoop already removed id from c.pending and sent resp; ch is empty and unclosed.
+		respChanPool.Put(ch)
 		if resp.Error != nil {
 			return nil, resp.Error
 		}
@@ -527,10 +537,11 @@ func callInto[T any](c *Client, ctx context.Context, method, sessionID string, p
 		return nil, err
 	}
 	var out T
-	if len(bytes.TrimSpace(raw)) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return &out, nil
 	}
-	if err := json.Unmarshal(raw, &out); err != nil {
+	if err := json.Unmarshal(trimmed, &out); err != nil {
 		return nil, fmt.Errorf("client: decode %s response: %w", method, err)
 	}
 	return &out, nil
