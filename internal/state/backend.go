@@ -29,7 +29,8 @@ type BlockCallbacks struct {
 }
 
 // tapConn wraps an io.ReadWriteCloser (preserving Resize / ResizePixels) and forwards
-// every chunk read from the stream to onOutput for live OSC 7501/7/9/777 parsing.
+// every chunk read from the stream synchronously to onOutput for live OSC parsing.
+// Callers must consume the slice synchronously without retaining it.
 type tapConn struct {
 	inner    io.ReadWriteCloser
 	onOutput func([]byte)
@@ -38,7 +39,7 @@ type tapConn struct {
 func (t *tapConn) Read(p []byte) (int, error) {
 	n, err := t.inner.Read(p)
 	if n > 0 && t.onOutput != nil {
-		t.onOutput(append([]byte(nil), p[:n]...))
+		t.onOutput(p[:n])
 	}
 	return n, err
 }

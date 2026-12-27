@@ -15,7 +15,8 @@ type themeCacheKey struct {
 }
 
 var (
-	resolvedThemeCache sync.Map
+	resolvedThemeMu    sync.RWMutex
+	resolvedThemeCache = make(map[themeCacheKey]*terminal.Theme)
 	ghosttyThemesOnce  sync.Once
 	ghosttyThemesList  []string
 )
@@ -68,8 +69,11 @@ type ChromePalette struct {
 // Results are cached in-memory so repeated palette and theme-gallery reads avoid re-parsing theme files.
 func ResolveTerminalTheme(name string, dark bool) *terminal.Theme {
 	key := themeCacheKey{name: name, dark: dark}
-	if cached, ok := resolvedThemeCache.Load(key); ok {
-		return cached.(*terminal.Theme)
+	resolvedThemeMu.RLock()
+	cached := resolvedThemeCache[key]
+	resolvedThemeMu.RUnlock()
+	if cached != nil {
+		return cached
 	}
 	var resolved *terminal.Theme
 	if name != "" {
@@ -92,8 +96,14 @@ func ResolveTerminalTheme(name string, dark bool) *terminal.Theme {
 			}
 		}
 	}
-	actual, _ := resolvedThemeCache.LoadOrStore(key, resolved)
-	return actual.(*terminal.Theme)
+	resolvedThemeMu.Lock()
+	if existing := resolvedThemeCache[key]; existing != nil {
+		resolvedThemeMu.Unlock()
+		return existing
+	}
+	resolvedThemeCache[key] = resolved
+	resolvedThemeMu.Unlock()
+	return resolved
 }
 
 // Compute derives harmonious Weft chrome surfaces from the active Ghostty theme and NSGo palette.

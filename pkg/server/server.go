@@ -564,6 +564,12 @@ func (d *bufferedDataConn) ReadFrame() (byte, []byte, error) {
 	return protocol.ReadFrame(d.br)
 }
 
+func (d *bufferedDataConn) ReadFrameInto(dst []byte) (byte, []byte, error) {
+	d.readMu.Lock()
+	defer d.readMu.Unlock()
+	return protocol.ReadFrameInto(d.br, dst)
+}
+
 func (d *bufferedDataConn) Close() error {
 	var err error
 	d.closeOnce.Do(func() {
@@ -680,12 +686,12 @@ func (s *Server) serveControlStream(
 		transport:        transport,
 		remoteAddr:       remoteAddr,
 		connectedAt:      now,
-		lastSeenAt:       now,
 		authed:           transport != "tcp",
 		sendCh:           make(chan *protocol.Message, 256),
 		matcher:          matcher,
 		cancel:           cancelConn,
 	}
+	cc.lastSeenAtNano.Store(now.UnixNano())
 
 	if cc.authed {
 		s.mu.Lock()
@@ -748,9 +754,7 @@ func (s *Server) serveControlStream(
 		if msg == nil {
 			return
 		}
-		s.mu.Lock()
-		cc.lastSeenAt = time.Now().UTC()
-		s.mu.Unlock()
+		cc.lastSeenAtNano.Store(time.Now().UnixNano())
 
 		switch msg.Type {
 		case protocol.MessageTypeResponse:

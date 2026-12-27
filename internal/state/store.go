@@ -1579,19 +1579,6 @@ func (s *Store) openTerminalForBlock(blk *BlockState) *terminal.Terminal {
 				s.handleBlockExit(id, code)
 			})
 		},
-		OnOutput: func(id string, data []byte) {
-			if !isLocal {
-				// Remote Weft server runs OSCParser + agent.Detector on the true raw PTY stream
-				// and pushes authoritative block.status_changed events.
-				return
-			}
-			if blk.OSCParser != nil {
-				blk.OSCParser.Feed(data)
-			}
-			if blk.AgentDetector != nil {
-				blk.AgentDetector.FeedOutput(data)
-			}
-		},
 		OnBell: func(id string) {
 			if isLocal && blk.AgentDetector != nil {
 				blk.AgentDetector.FeedBell()
@@ -1627,6 +1614,18 @@ func (s *Store) openTerminalForBlock(blk *BlockState) *terminal.Terminal {
 				}
 			})
 		},
+	}
+	if isLocal {
+		// Remote Weft server runs OSCParser + agent.Detector on the true raw PTY stream
+		// and pushes authoritative block.status_changed events, so remote panes leave OnOutput nil.
+		cb.OnOutput = func(id string, data []byte) {
+			if blk.OSCParser != nil {
+				blk.OSCParser.Feed(data)
+			}
+			if blk.AgentDetector != nil {
+				blk.AgentDetector.FeedOutput(data)
+			}
+		}
 	}
 	settings := core.Untracked(s.cx, s.Settings.Get)
 	s.opening = blk

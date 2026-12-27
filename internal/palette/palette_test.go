@@ -1,8 +1,64 @@
 package palette
 
 import (
+	"strings"
 	"testing"
+
+	"github.com/nsgo-dev/nsgo-terminal/internal/theme"
 )
+
+func refFuzzyScore(query, title, subtitle, group string) (int, bool) {
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		return 0, true
+	}
+	best := -1
+	if sc, ok := scoreField(q, title); ok {
+		best = sc + 200
+	}
+	if subtitle != "" {
+		if sc, ok := scoreField(q, subtitle); ok && sc+60 > best {
+			best = sc + 60
+		}
+	}
+	if group != "" {
+		if sc, ok := scoreField(q, group); ok && sc > best {
+			best = sc
+		}
+	}
+	if best < 0 && (subtitle != "" || group != "") {
+		if sc, ok := scoreField(q, title+" "+subtitle+" "+group); ok {
+			best = sc - 20
+		}
+	}
+	if best < 0 {
+		return 0, false
+	}
+	return best, true
+}
+
+func TestFuzzyScoreParity(t *testing.T) {
+	queries := []string{"", "  ", "sr", "Split Right", "split", "tok", "dark theme", "main", "xyz123", "中", "café", "b/s"}
+	cands := []struct{ title, sub, group string }{
+		{"Split Right", "", "Actions"},
+		{"Show Status Bar", "", "Actions"},
+		{"Tab 1", "Main", "Tabs"},
+		{"GitHub Dark Default", "", "Themes theme"},
+		{"TokyoNight Storm", "", "Themes theme"},
+		{"server", "main* · /Users/dev/weft · working", "Panes"},
+		{"中文终端", "Café / build/src", "Panes"},
+	}
+	for _, q := range queries {
+		for _, c := range cands {
+			gotSc, gotOK := FuzzyScore(q, c.title, c.sub, c.group)
+			wantSc, wantOK := refFuzzyScore(q, c.title, c.sub, c.group)
+			if gotSc != wantSc || gotOK != wantOK {
+				t.Fatalf("FuzzyScore(%q, %q, %q, %q) = (%d, %v), want (%d, %v)",
+					q, c.title, c.sub, c.group, gotSc, gotOK, wantSc, wantOK)
+			}
+		}
+	}
+}
 
 func TestFuzzyScoreRanking(t *testing.T) {
 	exact, ok := FuzzyScore("Split Right", "Split Right", "", "Actions")
@@ -61,5 +117,38 @@ func BenchmarkFuzzyScore(b *testing.B) {
 		for _, c := range candidates {
 			FuzzyScore("sr", c.title, c.sub, c.group)
 		}
+	}
+}
+
+func BenchmarkFuzzyScoreCatalog(b *testing.B) {
+	type cand struct{ title, sub, group string }
+	themes := theme.GhosttyThemes()
+	catalog := make([]cand, 0, len(themes)+24)
+	for _, th := range themes {
+		catalog = append(catalog, cand{title: th, group: "Themes theme"})
+	}
+	actions := []cand{
+		{"Split Right", "", "Actions"},
+		{"Split Down", "", "Actions"},
+		{"New Tab", "", "Actions"},
+		{"Zoom Pane", "", "Actions"},
+		{"Balance Splits", "", "Actions"},
+		{"Quick Select", "", "Actions"},
+		{"Copy Mode", "", "Actions"},
+		{"Toggle Sidebar", "", "Actions"},
+		{"main", "/Users/dev/workspace/weft", "Panes"},
+		{"server", "main* · /Users/dev/workspace/weft · working", "Panes"},
+	}
+	catalog = append(catalog, actions...)
+	queries := []string{"tok", "split", "sr", "github dark", "xyz99"}
+	b.ReportAllocs()
+	b.ResetTimer()
+	i := 0
+	for b.Loop() {
+		q := queries[i%len(queries)]
+		for _, c := range catalog {
+			FuzzyScore(q, c.title, c.sub, c.group)
+		}
+		i++
 	}
 }

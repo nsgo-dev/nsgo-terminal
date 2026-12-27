@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/nsgo-dev/nsgo-terminal/pkg/config"
@@ -124,7 +126,7 @@ type clientConn struct {
 	transport        string
 	remoteAddr       string
 	connectedAt      time.Time
-	lastSeenAt       time.Time
+	lastSeenAtNano   atomic.Int64
 	authed           bool
 	sendCh           chan *protocol.Message
 	matcher          *config.Matcher
@@ -148,6 +150,10 @@ func (c *clientConn) toRecord() protocol.ClientRecord {
 		cp := *c.principal
 		principal = &cp
 	}
+	lastSeen := c.connectedAt
+	if ns := c.lastSeenAtNano.Load(); ns != 0 {
+		lastSeen = time.Unix(0, ns).UTC()
+	}
 	return protocol.ClientRecord{
 		ClientID:    c.id,
 		SessionID:   c.sessionID,
@@ -156,7 +162,7 @@ func (c *clientConn) toRecord() protocol.ClientRecord {
 		Transport:   c.transport,
 		RemoteAddr:  c.remoteAddr,
 		ConnectedAt: c.connectedAt,
-		LastSeenAt:  c.lastSeenAt,
+		LastSeenAt:  lastSeen,
 	}
 }
 
@@ -170,23 +176,19 @@ func (s *Server) publishEvent(ev protocol.Event) {
 	msg := protocol.NewEventMessage(&ev)
 
 	s.mu.RLock()
-	targets := make([]*clientConn, 0, len(s.clients))
-	for _, cc := range s.clients {
-		if ev.ClientID != "" {
-			if cc.id == ev.ClientID {
-				targets = append(targets, cc)
-			}
-			continue
+	if ev.ClientID != "" {
+		if cc, ok := s.clients[ev.ClientID]; ok {
+			cc.send(msg)
 		}
+		s.mu.RUnlock()
+		return
+	}
+	for _, cc := range s.clients {
 		if cc.attachAll || ev.SessionID == "" || cc.attachedSessions[ev.SessionID] || cc.sessionID == ev.SessionID {
-			targets = append(targets, cc)
+			cc.send(msg)
 		}
 	}
 	s.mu.RUnlock()
-
-	for _, cc := range targets {
-		cc.send(msg)
-	}
 }
 
 // --- Ticket Management ---
@@ -812,18 +814,15 @@ func (s *Server) resolveBlockLocked(sessID, blockID string, cc *clientConn) (*se
 
 func decodeParamsMap(raw json.RawMessage) (map[string]any, error) {
 	if len(raw) == 0 {
-		return map[string]any{}, nil
+		return nil, nil
 	}
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" || trimmed == "null" {
-		return map[string]any{}, nil
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || bytes.Equal(trimmed, []byte("{}")) {
+		return nil, nil
 	}
 	var m map[string]any
-	if err := json.Unmarshal(raw, &m); err != nil {
+	if err := json.Unmarshal(trimmed, &m); err != nil {
 		return nil, protocol.NewRPCError(protocol.ErrCodeInvalidArgument, fmt.Sprintf("invalid params object: %v", err), nil)
-	}
-	if m == nil {
-		m = map[string]any{}
 	}
 	return m, nil
 }

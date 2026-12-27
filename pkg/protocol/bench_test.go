@@ -39,6 +39,24 @@ func BenchmarkWriteReadFrame4KB(b *testing.B) {
 	}
 }
 
+func BenchmarkWriteReadFrame32KB(b *testing.B) {
+	payload := bytes.Repeat([]byte("x"), 32*1024)
+	var buf bytes.Buffer
+	buf.Grow(32*1024 + FrameHeaderSize)
+	b.SetBytes(int64(len(payload)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		buf.Reset()
+		if err := WriteFrame(&buf, FrameData, payload); err != nil {
+			b.Fatal(err)
+		}
+		if _, _, err := ReadFrame(&buf); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func BenchmarkWriteResizeFrame(b *testing.B) {
 	p := ResizePayload{Cols: 132, Rows: 43, CellW: 9, CellH: 18}
 	b.ReportAllocs()
@@ -46,6 +64,18 @@ func BenchmarkWriteResizeFrame(b *testing.B) {
 	for b.Loop() {
 		if err := WriteResizeFrame(io.Discard, p); err != nil {
 			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkParseResizePayload(b *testing.B) {
+	raw := []byte(`{"cols":132,"rows":43,"cell_w":9,"cell_h":18}`)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		r, err := ParseResizePayload(raw)
+		if err != nil || r.Cols != 132 || r.Rows != 43 {
+			b.Fatalf("ParseResizePayload: %+v %v", r, err)
 		}
 	}
 }

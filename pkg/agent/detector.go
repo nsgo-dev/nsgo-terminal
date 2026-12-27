@@ -635,7 +635,7 @@ func (d *Detector) appendStrippedLocked(raw []byte) bool {
 					}
 					d.recentBuf = append(d.recentBuf[:0], seg[trim:]...)
 				} else {
-					if len(d.recentBuf)+len(seg) > maxRecentBytes*2 {
+					if len(d.recentBuf)+len(seg) > maxRecentBytes*4 {
 						d.compactRecentLocked()
 					}
 					d.recentBuf = append(d.recentBuf, seg...)
@@ -650,14 +650,14 @@ func (d *Detector) appendStrippedLocked(raw []byte) bool {
 				d.ansiState = ansiESC
 			} else if b == '\n' || b == '\r' {
 				if len(d.recentBuf) == 0 || d.recentBuf[len(d.recentBuf)-1] != '\n' {
-					if len(d.recentBuf) >= maxRecentBytes*2 {
+					if len(d.recentBuf) >= maxRecentBytes*4 {
 						d.compactRecentLocked()
 					}
 					d.recentBuf = append(d.recentBuf, '\n')
 					appended = true
 				}
 			} else if b == '\t' {
-				if len(d.recentBuf) >= maxRecentBytes*2 {
+				if len(d.recentBuf) >= maxRecentBytes*4 {
 					d.compactRecentLocked()
 				}
 				d.recentBuf = append(d.recentBuf, '\t')
@@ -713,39 +713,60 @@ func (d *Detector) appendStrippedLocked(raw []byte) bool {
 }
 
 var (
-	blockedNeedles = [][]byte{
-		[]byte("do you want to proceed"),
+	litAllow      = []byte("allow")
+	litConfirm    = []byte("confirm")
+	litEscSp      = []byte("esc ")
+	litThinking   = []byte("thinking")
+	litGenerating = []byte("generating")
+	litError      = []byte("error")
+
+	blockedAllowNeedles = [][]byte{
 		[]byte("allow once"),
 		[]byte("allow for this session"),
 		[]byte("yes, allow"),
 		[]byte("allow this tool"),
-		[]byte("would you like to run"),
-		[]byte("approve command"),
 		[]byte("allow execution"),
-		[]byte("permission required"),
+	}
+	blockedConfirmNeedles = [][]byte{
 		[]byte("waiting for confirmation"),
+		[]byte("press enter to confirm"),
+	}
+	blockedQuestionNeedles = [][]byte{
 		[]byte("apply this change?"),
 		[]byte("run shell command?"),
-		[]byte("(y)es/(n)o"),
-		[]byte("press enter to confirm"),
 		[]byte("continue? [y/n]"),
 	}
-	workingNeedles = [][]byte{
+	blockedOtherNeedles = [][]byte{
+		[]byte("do you want to proceed"),
+		[]byte("would you like to run"),
+		[]byte("approve command"),
+		[]byte("permission required"),
+		[]byte("(y)es/(n)o"),
+	}
+	workingEscNeedles = [][]byte{
 		[]byte("esc to interrupt"),
 		[]byte("esc to cancel"),
 		[]byte("esc interrupt"),
-		[]byte("ctrl+c to cancel"),
-		[]byte("working ("),
+	}
+	workingThinkingNeedles = [][]byte{
 		[]byte("thinking…"),
 		[]byte("thinking..."),
+	}
+	workingGeneratingNeedles = [][]byte{
 		[]byte("generating…"),
 		[]byte("generating..."),
+	}
+	workingOtherNeedles = [][]byte{
+		[]byte("ctrl+c to cancel"),
+		[]byte("working ("),
 		[]byte("compacting conversation"),
 	}
-	errorNeedles = [][]byte{
+	errorErrNeedles = [][]byte{
 		[]byte("apierror"),
-		[]byte("rate limit exceeded"),
 		[]byte("overloadederror"),
+	}
+	errorOtherNeedles = [][]byte{
+		[]byte("rate limit exceeded"),
 		[]byte("authentication failed"),
 		[]byte("invalid api key"),
 		[]byte("quota exceeded"),
@@ -763,6 +784,39 @@ var (
 	litPromptGT      = []byte(">")
 	litPromptGTSp    = []byte("> ")
 )
+
+func hasBlockedCue(joined []byte) bool {
+	if bytes.Contains(joined, litAllow) && bytesContainsAny(joined, blockedAllowNeedles) {
+		return true
+	}
+	if bytes.IndexByte(joined, '?') >= 0 && bytesContainsAny(joined, blockedQuestionNeedles) {
+		return true
+	}
+	if bytes.Contains(joined, litConfirm) && bytesContainsAny(joined, blockedConfirmNeedles) {
+		return true
+	}
+	return bytesContainsAny(joined, blockedOtherNeedles)
+}
+
+func hasWorkingCue(joined []byte) bool {
+	if bytes.Contains(joined, litEscSp) && bytesContainsAny(joined, workingEscNeedles) {
+		return true
+	}
+	if bytes.Contains(joined, litThinking) && bytesContainsAny(joined, workingThinkingNeedles) {
+		return true
+	}
+	if bytes.Contains(joined, litGenerating) && bytesContainsAny(joined, workingGeneratingNeedles) {
+		return true
+	}
+	return bytesContainsAny(joined, workingOtherNeedles)
+}
+
+func hasErrorCue(joined []byte) bool {
+	if bytes.Contains(joined, litError) && bytesContainsAny(joined, errorErrNeedles) {
+		return true
+	}
+	return bytesContainsAny(joined, errorOtherNeedles)
+}
 
 // classifyAgentOutputBytes inspects the most recent plain-text terminal tail for
 // high-precision approval, working, error, and turn-complete signals without heap allocations.
@@ -806,12 +860,12 @@ func classifyAgentOutputBytes(kind Kind, tail []byte, curState string) (string, 
 	joined := joinedArr[:jLen]
 
 	// 1. Blocked / waiting for explicit user approval (highest priority).
-	if bytesContainsAny(joined, blockedNeedles) {
+	if hasBlockedCue(joined) {
 		return protocol.ProgramStateBlocked, "Approval needed"
 	}
 
 	// 2. Working / actively executing or thinking.
-	if bytesContainsAny(joined, workingNeedles) {
+	if hasWorkingCue(joined) {
 		return protocol.ProgramStateWorking, ""
 	}
 	// Check for active spinner glyph at the start of the newest lines.
@@ -823,7 +877,7 @@ func classifyAgentOutputBytes(kind Kind, tail []byte, curState string) (string, 
 	}
 
 	// 3. Explicit API / rate-limit / runtime failure.
-	if bytesContainsAny(joined, errorNeedles) {
+	if hasErrorCue(joined) {
 		return protocol.ProgramStateError, "Agent error"
 	}
 

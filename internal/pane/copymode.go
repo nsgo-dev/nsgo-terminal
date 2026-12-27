@@ -79,37 +79,72 @@ func HandleCopyModeKey(cm *state.CopyModeState, key string) (string, bool, bool)
 		clamp()
 		return "", false, true
 	case "w":
-		runes := []rune(cm.Lines[cm.Row])
-		i := cm.Col
-		for i < len(runes) && !unicode.IsSpace(runes[i]) {
-			i++
+		line := cm.Lines[cm.Row]
+		byteOff, col := runeIndexToByteOffset(line, cm.Col)
+		for byteOff < len(line) {
+			r, sz := utf8.DecodeRuneInString(line[byteOff:])
+			if unicode.IsSpace(r) {
+				break
+			}
+			byteOff += sz
+			col++
 		}
-		for i < len(runes) && unicode.IsSpace(runes[i]) {
-			i++
+		for byteOff < len(line) {
+			r, sz := utf8.DecodeRuneInString(line[byteOff:])
+			if !unicode.IsSpace(r) {
+				break
+			}
+			byteOff += sz
+			col++
 		}
-		if i >= len(runes) && cm.Row+1 < len(cm.Lines) {
+		if byteOff >= len(line) && cm.Row+1 < len(cm.Lines) {
 			cm.Row++
 			cm.Col = 0
 		} else {
-			cm.Col = i
+			cm.Col = col
 		}
 		clamp()
 		return "", false, true
 	case "b":
-		runes := []rune(cm.Lines[cm.Row])
-		i := cm.Col - 1
-		for i > 0 && unicode.IsSpace(runes[i]) {
+		line := cm.Lines[cm.Row]
+		if cm.Col <= 0 {
+			if cm.Row > 0 {
+				cm.Row--
+				cm.Col = utf8.RuneCountInString(cm.Lines[cm.Row])
+			} else {
+				cm.Col = 0
+			}
+			clamp()
+			return "", false, true
+		}
+		endByte, curCol := runeIndexToByteOffset(line, cm.Col)
+		i := curCol - 1
+		if i < 0 {
+			if cm.Row > 0 {
+				cm.Row--
+				cm.Col = utf8.RuneCountInString(cm.Lines[cm.Row])
+			} else {
+				cm.Col = 0
+			}
+			clamp()
+			return "", false, true
+		}
+		r, sz := utf8.DecodeLastRuneInString(line[:endByte])
+		for i > 0 && unicode.IsSpace(r) {
+			endByte -= sz
+			i--
+			r, sz = utf8.DecodeLastRuneInString(line[:endByte])
+		}
+		for i > 0 {
+			pr, psz := utf8.DecodeLastRuneInString(line[:endByte-sz])
+			if unicode.IsSpace(pr) {
+				break
+			}
+			endByte -= sz
+			sz = psz
 			i--
 		}
-		for i > 0 && !unicode.IsSpace(runes[i-1]) {
-			i--
-		}
-		if i < 0 && cm.Row > 0 {
-			cm.Row--
-			cm.Col = utf8.RuneCountInString(cm.Lines[cm.Row])
-		} else {
-			cm.Col = max(i, 0)
-		}
+		cm.Col = max(i, 0)
 		clamp()
 		return "", false, true
 	case "v":
@@ -154,13 +189,11 @@ func extractSelection(cm *state.CopyModeState) string {
 		return strings.Join(cm.Lines[r0:r1+1], "\n")
 	}
 	if r0 == r1 {
-		runes := []rune(cm.Lines[r0])
-		if len(runes) == 0 {
+		line := cm.Lines[r0]
+		if line == "" {
 			return ""
 		}
-		c0 = max(0, min(c0, len(runes)-1))
-		c1 = max(c0, min(c1, len(runes)-1))
-		return string(runes[c0 : c1+1])
+		return sliceRunesRangeInclusive(line, c0, c1)
 	}
 	out := make([]string, 0, r1-r0+1)
 	for r := r0; r <= r1; r++ {
@@ -202,4 +235,40 @@ func sliceRunesTo(s string, end int) string {
 		n++
 	}
 	return s
+}
+
+func runeIndexToByteOffset(s string, target int) (byteOff int, runeIdx int) {
+	if target <= 0 {
+		return 0, 0
+	}
+	for i := range s {
+		if runeIdx == target {
+			return i, runeIdx
+		}
+		runeIdx++
+	}
+	return len(s), runeIdx
+}
+
+func sliceRunesRangeInclusive(s string, c0, c1 int) string {
+	runeCount := utf8.RuneCountInString(s)
+	if runeCount == 0 {
+		return ""
+	}
+	c0 = max(0, min(c0, runeCount-1))
+	c1 = max(c0, min(c1, runeCount-1))
+	startByte := 0
+	endByte := len(s)
+	n := 0
+	for i := range s {
+		if n == c0 {
+			startByte = i
+		}
+		if n == c1+1 {
+			endByte = i
+			break
+		}
+		n++
+	}
+	return s[startByte:endByte]
 }

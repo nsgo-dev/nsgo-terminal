@@ -176,22 +176,27 @@ func normalizePackageToken(tok string) string {
 }
 
 var (
+	litClaude        = []byte("claude")
 	litClaudeCode    = []byte("claude code")
 	litClaudeSp      = []byte("claude ")
 	litWelcomeClaude = []byte("welcome to claude")
+	litCodex         = []byte("codex")
 	litOpenAICodex   = []byte("openai codex")
 	litCodexSp       = []byte("codex ")
 	litCodexCLI      = []byte("codex cli")
+	litGemini        = []byte("gemini")
 	litGeminiCLI     = []byte("gemini cli")
 	litGeminiSp      = []byte("gemini ")
 	litGoogleGemini  = []byte("google gemini")
 	litOpenCode      = []byte("opencode")
 	litOpenCodeSpace = []byte("opencode ")
 	litCtrlPlus      = []byte("ctrl+")
+	litAider         = []byte("aider")
 	litAiderSp       = []byte("aider ")
 	litAiderColon    = []byte("aider:")
 	litAiderV        = []byte("aider v")
 	litAiderChat     = []byte("aider.chat")
+	litGoose         = []byte("goose")
 	litGooseSp       = []byte("goose ")
 	litStartingGoose = []byte("starting goose")
 	litGooseSession  = []byte("goose session")
@@ -309,18 +314,22 @@ func IdentifyFromText(text string) (Info, bool) {
 }
 
 func identifyFromLowerBytes(lower []byte) (Info, bool) {
-	switch {
-	case bytes.Contains(lower, litClaudeCode) || bytes.Contains(lower, litWelcomeClaude):
+	if bytes.Contains(lower, litClaude) && (bytes.Contains(lower, litClaudeCode) || bytes.Contains(lower, litWelcomeClaude)) {
 		return infoByKind(KindClaude)
-	case bytes.Contains(lower, litOpenAICodex) || bytes.Contains(lower, litCodexCLI):
+	}
+	if bytes.Contains(lower, litCodex) && (bytes.Contains(lower, litOpenAICodex) || bytes.Contains(lower, litCodexCLI)) {
 		return infoByKind(KindCodex)
-	case bytes.Contains(lower, litGeminiCLI) || bytes.Contains(lower, litGoogleGemini):
+	}
+	if bytes.Contains(lower, litGemini) && (bytes.Contains(lower, litGeminiCLI) || bytes.Contains(lower, litGoogleGemini)) {
 		return infoByKind(KindGemini)
-	case bytes.Contains(lower, litOpenCodeSpace) && bytes.Contains(lower, litCtrlPlus):
+	}
+	if bytes.Contains(lower, litOpenCodeSpace) && bytes.Contains(lower, litCtrlPlus) {
 		return infoByKind(KindOpenCode)
-	case bytes.Contains(lower, litAiderV) || bytes.Contains(lower, litAiderChat):
+	}
+	if bytes.Contains(lower, litAider) && (bytes.Contains(lower, litAiderV) || bytes.Contains(lower, litAiderChat)) {
 		return infoByKind(KindAider)
-	case bytes.Contains(lower, litStartingGoose) || bytes.Contains(lower, litGooseSession):
+	}
+	if bytes.Contains(lower, litGoose) && (bytes.Contains(lower, litStartingGoose) || bytes.Contains(lower, litGooseSession)) {
 		return infoByKind(KindGoose)
 	}
 	return Info{}, false

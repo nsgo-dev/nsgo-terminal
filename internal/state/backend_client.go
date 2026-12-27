@@ -3,6 +3,7 @@ package state
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"runtime"
 	"sync"
 	"time"
@@ -101,15 +102,18 @@ func (b *ClientBackend) OpenBlockTerminal(ctx context.Context, blockID string, s
 		}
 	})
 
-	opts := terminal.Options{
-		Conn: &tapConn{
+	var conn io.ReadWriteCloser = mc
+	if cb.OnOutput != nil {
+		conn = &tapConn{
 			inner: mc,
 			onOutput: func(p []byte) {
-				if cb.OnOutput != nil {
-					cb.OnOutput(blockID, p)
-				}
+				cb.OnOutput(blockID, p)
 			},
-		},
+		}
+	}
+
+	opts := terminal.Options{
+		Conn:         conn,
 		ResizeByConn: true,
 		Scrollback:   sb << 20,
 		Cursor:       settings.TerminalCursorStyle(),
