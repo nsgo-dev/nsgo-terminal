@@ -73,6 +73,8 @@ type MatchResult struct {
 type trieNode struct {
 	binding  *Binding
 	children map[string]*trieNode
+	hints    []KeyHint
+	hintsSet bool
 }
 
 // Matcher is a thread-safe stateful key chord and modal keymap engine.
@@ -365,15 +367,27 @@ func (m *Matcher) Feed(stroke string) MatchResult {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	curMode := m.activeModeLocked()
+
+	// Fast path: all trie keys are canonical, so a direct lookup hit avoids
+	// running NormalizeStrokeWith on already-canonical keystrokes.
+	if len(m.pending) > 0 && m.pendingNode != nil {
+		if child := m.pendingNode.children[stroke]; child != nil {
+			return m.resolveNodeLocked(child, stroke)
+		}
+	} else if root := m.roots[curMode]; root != nil {
+		if child := root.children[stroke]; child != nil {
+			return m.resolveNodeLocked(child, stroke)
+		}
+	}
+
 	norm, err := NormalizeStrokeWith(stroke, m.apple)
 	if err != nil {
 		return MatchResult{
 			Status: MatchNone,
-			Mode:   m.activeModeLocked(),
+			Mode:   curMode,
 		}
 	}
-
-	curMode := m.activeModeLocked()
 
 	// Case 1: Continue or cancel an in-flight multi-stroke chord.
 	if len(m.pending) > 0 && m.pendingNode != nil {
@@ -390,10 +404,12 @@ func (m *Matcher) Feed(stroke string) MatchResult {
 		return m.resolveNodeLocked(child, norm)
 	}
 
-	// Case 2: Look up first stroke in the active mode's trie.
-	if root := m.roots[curMode]; root != nil {
-		if child := root.children[norm]; child != nil {
-			return m.resolveNodeLocked(child, norm)
+	// Case 2: Look up first stroke in the active mode's trie (only needed when norm changed).
+	if norm != stroke {
+		if root := m.roots[curMode]; root != nil {
+			if child := root.children[norm]; child != nil {
+				return m.resolveNodeLocked(child, norm)
+			}
 		}
 	}
 
@@ -443,7 +459,7 @@ func (m *Matcher) resolveNodeLocked(node *trieNode, normStroke string) MatchResu
 			Status:  MatchAction,
 			Mode:    m.activeModeLocked(),
 			Action:  bCopy.Action,
-			Args:    cloneAnyMap(bCopy.Args),
+			Args:    bCopy.Args,
 			Binding: &bCopy,
 		}
 	}
@@ -463,6 +479,9 @@ func (m *Matcher) resolveNodeLocked(node *trieNode, normStroke string) MatchResu
 func (m *Matcher) collectHintsLocked(node *trieNode) []KeyHint {
 	if node == nil || len(node.children) == 0 {
 		return nil
+	}
+	if node.hintsSet {
+		return slices.Clone(node.hints)
 	}
 	keys := make([]string, 0, len(node.children))
 	for k := range node.children {
@@ -490,7 +509,9 @@ func (m *Matcher) collectHintsLocked(node *trieNode) []KeyHint {
 		}
 		hints = append(hints, h)
 	}
-	return hints
+	node.hints = hints
+	node.hintsSet = true
+	return slices.Clone(hints)
 }
 
 // PassKeys returns the sorted, deduplicated set of single-stroke keys that the

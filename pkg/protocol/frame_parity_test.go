@@ -1,10 +1,13 @@
 package protocol
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"testing"
+	"time"
 )
 
 func TestReadFrameIntoAndLargeInlineWrite(t *testing.T) {
@@ -83,6 +86,91 @@ func TestParseResizePayloadParity(t *testing.T) {
 		}
 		if wantErr == nil && got != want {
 			t.Fatalf("ParseResizePayload(%q) = %+v, want %+v", raw, got, want)
+		}
+	}
+}
+
+func TestRPCMessageFastPathParity(t *testing.T) {
+	ts := time.Date(2026, 12, 27, 14, 22, 33, 123456789, time.UTC)
+	msgs := []*Message{
+		{
+			Type:      MessageTypeRequest,
+			ID:        "req-1",
+			Method:    "terminal.resize",
+			SessionID: "session:1",
+			Params:    json.RawMessage(`{"block_id":"block:1","cols":120,"rows":40}`),
+		},
+		{
+			Type:   MessageTypeResponse,
+			ID:     "req-1",
+			Result: json.RawMessage(`{"ok":true,"nested":[1,2,-3.5,null,false]}`),
+		},
+		{
+			Type:  MessageTypeResponse,
+			ID:    "req-2",
+			Error: NewRPCError(ErrCodeNotFound, "missing <block>", map[string]any{"k": "v"}),
+		},
+		NewEventMessage(&Event{
+			Seq:            99,
+			Type:           "block.status_changed",
+			SessionID:      "session:0193",
+			WindowID:       "window:0193",
+			BlockID:        "block:0193",
+			ClientID:       "client:1",
+			OriginClientID: "client:2",
+			Timestamp:      ts,
+			Data:           json.RawMessage(`{"state":"working","label":"Claude","message":"Running tests"}`),
+		}),
+		NewEventMessage(&Event{
+			Seq:       100,
+			Type:      "block.title_changed",
+			BlockID:   "block:1",
+			Timestamp: time.Date(2026, 12, 27, 14, 22, 33, 0, time.UTC),
+			Data:      json.RawMessage(`{"title":"<escaped> & \"quoted\" 中文"}`),
+		}),
+		{
+			Type:   MessageTypeRequest,
+			ID:     "req-3",
+			Method: "echo",
+			Params: json.RawMessage(` { "spaced" : true } `),
+		},
+	}
+
+	for idx, m := range msgs {
+		var gotBuf bytes.Buffer
+		if err := WriteMessage(&gotBuf, m); err != nil {
+			t.Fatalf("case %d WriteMessage: %v", idx, err)
+		}
+		var wantBuf bytes.Buffer
+		if err := json.NewEncoder(&wantBuf).Encode(m); err != nil {
+			t.Fatalf("case %d stdlib Encode: %v", idx, err)
+		}
+		if !bytes.Equal(gotBuf.Bytes(), wantBuf.Bytes()) {
+			t.Fatalf("case %d WriteMessage wire mismatch:\n got: %s\nwant: %s", idx, gotBuf.Bytes(), wantBuf.Bytes())
+		}
+
+		// Ensure ReadMessage produces exact parity with json.Unmarshal.
+		gotMsg, err := ReadMessage(bufio.NewReader(bytes.NewReader(gotBuf.Bytes())))
+		if err != nil {
+			t.Fatalf("case %d ReadMessage: %v", idx, err)
+		}
+		var wantMsg Message
+		if err := json.Unmarshal(wantBuf.Bytes(), &wantMsg); err != nil {
+			t.Fatalf("case %d stdlib Unmarshal: %v", idx, err)
+		}
+		if !reflect.DeepEqual(gotMsg, &wantMsg) {
+			t.Fatalf("case %d ReadMessage mismatch:\n got: %#v\nwant: %#v", idx, gotMsg, &wantMsg)
+		}
+	}
+
+	// Malformed JSON and invalid timestamps must still return errors.
+	for _, bad := range []string{
+		`{"type":"request",`,
+		`{"type":"event","event":{"seq":1,"type":"x","timestamp":"2026-02-30T00:00:00Z"}}`,
+		`{"type":"request","params":{bad}}`,
+	} {
+		if _, err := ReadMessage(bufio.NewReader(bytes.NewBufferString(bad + "\n"))); err == nil {
+			t.Fatalf("expected error for malformed line %q", bad)
 		}
 	}
 }

@@ -885,6 +885,14 @@ func formatShortcut(s string) string {
 	return strings.Join(parts, " ")
 }
 
+var wordBoundaryTable = func() [256]bool {
+	var t [256]bool
+	for _, b := range []byte{' ', '\t', '\n', '\v', '\f', '\r', '-', '_', '/', '.', ':'} {
+		t[b] = true
+	}
+	return t
+}()
+
 // FuzzyScore evaluates how well query matches an entry's title, subtitle, and group.
 // Higher scores rank closer matches (exact > prefix > acronym/word-boundary > contiguous > scattered).
 func FuzzyScore(query, title, subtitle, group string) (int, bool) {
@@ -892,17 +900,23 @@ func FuzzyScore(query, title, subtitle, group string) (int, bool) {
 	if trimmed == "" {
 		return 0, true
 	}
-	if isASCIIString(trimmed) {
+	if len(trimmed) <= 128 {
 		var qBuf [128]byte
-		if len(trimmed) <= len(qBuf) {
-			for i := 0; i < len(trimmed); i++ {
-				qBuf[i] = lowerASCIIByte(trimmed[i])
+		ascii := true
+		for i := 0; i < len(trimmed); i++ {
+			c := trimmed[i]
+			if c >= utf8.RuneSelf {
+				ascii = false
+				break
 			}
+			qBuf[i] = lowerASCIIByte(c)
+		}
+		if ascii {
 			return fuzzyScoreLowerASCIIBytes(qBuf[:len(trimmed)], title, subtitle, group)
 		}
-		return fuzzyScoreLower(strings.ToLower(trimmed), true, title, subtitle, group)
 	}
-	return fuzzyScoreLower(strings.ToLower(trimmed), false, title, subtitle, group)
+	q := strings.ToLower(trimmed)
+	return fuzzyScoreLower(q, isASCIIString(q), title, subtitle, group)
 }
 
 func fuzzyScoreLower(q string, qASCII bool, title, subtitle, group string) (int, bool) {
@@ -941,23 +955,36 @@ func fuzzyScoreLower(q string, qASCII bool, title, subtitle, group string) (int,
 
 func fuzzyScoreLowerASCIIBytes(q []byte, title, subtitle, group string) (int, bool) {
 	best := -1
-	if sc, ok := scoreFieldASCII(q, title); ok {
+	tASCII := true
+	if sc, ok, ascii := scoreFieldASCII(q, title); ok {
 		// Title matches take clear precedence over subtitle or group matches.
 		best = sc + 200
+	} else {
+		tASCII = ascii
 	}
+	sASCII := true
 	if subtitle != "" {
-		if sc, ok := scoreFieldASCII(q, subtitle); ok && sc+60 > best {
-			best = sc + 60
+		if sc, ok, ascii := scoreFieldASCII(q, subtitle); ok {
+			if sc+60 > best {
+				best = sc + 60
+			}
+		} else {
+			sASCII = ascii
 		}
 	}
+	gASCII := true
 	if group != "" {
-		if sc, ok := scoreFieldASCII(q, group); ok && sc > best {
-			best = sc
+		if sc, ok, ascii := scoreFieldASCII(q, group); ok {
+			if sc > best {
+				best = sc
+			}
+		} else {
+			gASCII = ascii
 		}
 	}
 	if best < 0 && (subtitle != "" || group != "") {
 		combLen := len(title) + len(subtitle) + len(group) + 2
-		if combLen <= 256 && isASCIIString(title) && isASCIIString(subtitle) && isASCIIString(group) {
+		if tASCII && sASCII && gASCII && combLen <= 256 {
 			var comb [256]byte
 			n := copy(comb[:], title)
 			comb[n] = ' '
@@ -979,47 +1006,41 @@ func fuzzyScoreLowerASCIIBytes(q []byte, title, subtitle, group string) (int, bo
 	return best, true
 }
 
-func scoreFieldASCII(q []byte, target string) (int, bool) {
-	if len(target) < len(q) {
-		return 0, false
-	}
-	if !isASCIIString(target) {
-		return scoreField(string(q), target)
-	}
+// scoreFieldASCII scores lowercase ASCII query q against target in a single pass for non-matches.
+// Returns (score, matched, isASCII).
+func scoreFieldASCII(q []byte, target string) (int, bool, bool) {
 	qLen := len(q)
 	tLen := len(target)
-
-	// Prefix / exact check in one scan.
-	prefix := true
-	for i := 0; i < qLen; i++ {
-		if lowerASCIIByte(target[i]) != q[i] {
-			prefix = false
-			break
-		}
-	}
-	if prefix {
-		if tLen == qLen {
-			return 1000, true
-		}
-		return 850 - min(tLen-qLen, 80), true
+	if tLen < qLen {
+		return 0, false, isASCIIString(target)
 	}
 
-	if idx := indexFoldASCIIString(target, q); idx >= 0 {
-		bonus := 0
-		if idx > 0 && isWordBoundaryByte(target[idx-1]) {
-			bonus = 80
-		}
-		return 650 + bonus - min(idx*2, 100), true
-	}
-
+	// Single-pass subsequence scan that simultaneously verifies ASCII and tracks
+	// exact/prefix/contiguous-substring conditions so ~95% non-matches finish in 1 pass.
 	qi := 0
+	qCur := q[0]
 	score := 200
 	prevIdx := -2
+	firstMatch := -1
+	contiguous := true
 	for ti := 0; ti < tLen; ti++ {
-		if lowerASCIIByte(target[ti]) != q[qi] {
+		c := target[ti]
+		if c >= utf8.RuneSelf {
+			sc, ok := scoreField(string(q), target)
+			return sc, ok, false
+		}
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != qCur {
 			continue
 		}
-		if ti == 0 || isWordBoundaryByte(target[ti-1]) {
+		if qi == 0 {
+			firstMatch = ti
+		} else if ti != prevIdx+1 {
+			contiguous = false
+		}
+		if ti == 0 || wordBoundaryTable[target[ti-1]] {
 			score += 36
 		}
 		if ti == prevIdx+1 {
@@ -1030,11 +1051,41 @@ func scoreFieldASCII(q []byte, target string) (int, bool) {
 		prevIdx = ti
 		qi++
 		if qi == qLen {
+			// Verify remaining bytes are ASCII so Unicode targets get exact rune-based scoring.
+			for k := ti + 1; k < tLen; k++ {
+				if target[k] >= utf8.RuneSelf {
+					sc, ok := scoreField(string(q), target)
+					return sc, ok, false
+				}
+			}
+			if contiguous {
+				if firstMatch == 0 {
+					if tLen == qLen {
+						return 1000, true, true
+					}
+					return 850 - min(tLen-qLen, 80), true, true
+				}
+				bonus := 0
+				if wordBoundaryTable[target[firstMatch-1]] {
+					bonus = 80
+				}
+				return 650 + bonus - min(firstMatch*2, 100), true, true
+			}
+			// Check if a contiguous substring exists at or after firstMatch.
+			if idx := indexFoldASCIIString(target[firstMatch:], q); idx >= 0 {
+				pos := firstMatch + idx
+				bonus := 0
+				if pos > 0 && wordBoundaryTable[target[pos-1]] {
+					bonus = 80
+				}
+				return 650 + bonus - min(pos*2, 100), true, true
+			}
 			score -= min(tLen-qLen, 60)
-			return score, true
+			return score, true, true
 		}
+		qCur = q[qi]
 	}
-	return 0, false
+	return 0, false, true
 }
 
 func scoreFieldASCIIBytes(q, target []byte) (int, bool) {
@@ -1043,34 +1094,26 @@ func scoreFieldASCIIBytes(q, target []byte) (int, bool) {
 	if tLen < qLen {
 		return 0, false
 	}
-	prefix := true
-	for i := 0; i < qLen; i++ {
-		if lowerASCIIByte(target[i]) != q[i] {
-			prefix = false
-			break
-		}
-	}
-	if prefix {
-		if tLen == qLen {
-			return 1000, true
-		}
-		return 850 - min(tLen-qLen, 80), true
-	}
-	if idx := indexFoldASCIIBytes(target, q); idx >= 0 {
-		bonus := 0
-		if idx > 0 && isWordBoundaryByte(target[idx-1]) {
-			bonus = 80
-		}
-		return 650 + bonus - min(idx*2, 100), true
-	}
 	qi := 0
+	qCur := q[0]
 	score := 200
 	prevIdx := -2
+	firstMatch := -1
+	contiguous := true
 	for ti := 0; ti < tLen; ti++ {
-		if lowerASCIIByte(target[ti]) != q[qi] {
+		c := target[ti]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != qCur {
 			continue
 		}
-		if ti == 0 || isWordBoundaryByte(target[ti-1]) {
+		if qi == 0 {
+			firstMatch = ti
+		} else if ti != prevIdx+1 {
+			contiguous = false
+		}
+		if ti == 0 || wordBoundaryTable[target[ti-1]] {
 			score += 36
 		}
 		if ti == prevIdx+1 {
@@ -1081,9 +1124,31 @@ func scoreFieldASCIIBytes(q, target []byte) (int, bool) {
 		prevIdx = ti
 		qi++
 		if qi == qLen {
+			if contiguous {
+				if firstMatch == 0 {
+					if tLen == qLen {
+						return 1000, true
+					}
+					return 850 - min(tLen-qLen, 80), true
+				}
+				bonus := 0
+				if wordBoundaryTable[target[firstMatch-1]] {
+					bonus = 80
+				}
+				return 650 + bonus - min(firstMatch*2, 100), true
+			}
+			if idx := indexFoldASCIIBytes(target[firstMatch:], q); idx >= 0 {
+				pos := firstMatch + idx
+				bonus := 0
+				if pos > 0 && wordBoundaryTable[target[pos-1]] {
+					bonus = 80
+				}
+				return 650 + bonus - min(pos*2, 100), true
+			}
 			score -= min(tLen-qLen, 60)
 			return score, true
 		}
+		qCur = q[qi]
 	}
 	return 0, false
 }
@@ -1164,14 +1229,6 @@ func lowerASCIIByte(b byte) byte {
 	return b
 }
 
-func isWordBoundaryByte(b byte) bool {
-	switch b {
-	case ' ', '\t', '\n', '\v', '\f', '\r', '-', '_', '/', '.', ':':
-		return true
-	}
-	return false
-}
-
 func scoreField(q, target string) (int, bool) {
 	if target == "" {
 		return 0, false
@@ -1191,32 +1248,45 @@ func scoreField(q, target string) (int, bool) {
 		return 650 + bonus - min(idx*2, 100), true
 	}
 
-	// Subsequence scan with word-boundary and contiguous-run bonuses.
-	qr := []rune(q)
-	tr := []rune(tl)
+	// Subsequence scan with word-boundary and contiguous-run bonuses without []rune heap allocations.
+	var qrStack [64]rune
+	qr := qrStack[:0]
+	for _, r := range q {
+		qr = append(qr, r)
+	}
+	if len(qr) == 0 {
+		return 200, true
+	}
 	qi := 0
 	score := 200
 	prevIdx := -2
-	for ti, r := range tr {
-		if r != qr[qi] {
-			continue
+	var prevR rune
+	ti := 0
+	for _, r := range tl {
+		if r == qr[qi] {
+			if ti == 0 || isWordBoundary(prevR) {
+				score += 36
+			}
+			if ti == prevIdx+1 {
+				score += 24
+			} else if prevIdx >= 0 {
+				score -= min(ti-prevIdx-1, 12)
+			}
+			prevIdx = ti
+			qi++
+			if qi == len(qr) {
+				break
+			}
 		}
-		if ti == 0 || isWordBoundary(tr[ti-1]) {
-			score += 36
-		}
-		if ti == prevIdx+1 {
-			score += 24
-		} else if prevIdx >= 0 {
-			score -= min(ti-prevIdx-1, 12)
-		}
-		prevIdx = ti
-		qi++
-		if qi == len(qr) {
-			score -= min(len(tr)-len(qr), 60)
-			return score, true
-		}
+		prevR = r
+		ti++
 	}
-	return 0, false
+	if qi < len(qr) {
+		return 0, false
+	}
+	trLen := utf8.RuneCountInString(tl)
+	score -= min(trLen-len(qr), 60)
+	return score, true
 }
 
 func isWordBoundary(r rune) bool {

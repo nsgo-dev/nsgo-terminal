@@ -44,6 +44,7 @@ type MirrorConn struct {
 	onResize func(cols, rows int)
 
 	writeMu   sync.Mutex
+	resizeBuf [96]byte
 	closed    bool
 	closeOnce sync.Once
 }
@@ -174,14 +175,18 @@ func (m *MirrorConn) Write(p []byte) (int, error) {
 
 // ResizePixels sends a protocol.FrameResize frame encoded via protocol.AppendResizePayload.
 func (m *MirrorConn) ResizePixels(cols, rows, cellWidth, cellHeight int) error {
-	var buf [96]byte
-	payload := protocol.AppendResizePayload(buf[:0], protocol.ResizePayload{
+	m.writeMu.Lock()
+	defer m.writeMu.Unlock()
+	if m.closed {
+		return ErrStreamClosed
+	}
+	payload := protocol.AppendResizePayload(m.resizeBuf[:0], protocol.ResizePayload{
 		Cols:  cols,
 		Rows:  rows,
 		CellW: cellWidth,
 		CellH: cellHeight,
 	})
-	return m.writeFrame(protocol.FrameResize, payload)
+	return m.conn.WriteFrame(protocol.FrameResize, payload)
 }
 
 // Resize sends a protocol.FrameResize frame without pixel dimensions.

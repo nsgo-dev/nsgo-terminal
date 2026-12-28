@@ -2,6 +2,8 @@ package server
 
 import (
 	"bytes"
+	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -155,6 +157,76 @@ func TestEncodeKeyFallbackParity(t *testing.T) {
 		got := encodeKeyFallback(tc.in)
 		if !bytes.Equal(got, tc.want) {
 			t.Fatalf("encodeKeyFallback(%q) = %x, want %x", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestDecodeParamsMapParity(t *testing.T) {
+	cases := []string{
+		`{"block_id":"block:1","cols":120,"rows":40}`,
+		`{"flag":true,"other":false,"empty":null,"neg":-7,"zero":0}`,
+		`{"nested":{"a":1},"arr":[1,2]}`,
+		`{"escaped":"a\"b\nc","unicode":"中文"}`,
+		`{"float":1.5,"sci":1e3}`,
+		`{}`,
+		`null`,
+		`{"dup":"a","dup":"b"}`,
+		`{"bad":01}`,
+		`{"unterminated":`,
+	}
+	for _, raw := range cases {
+		got, gotErr := decodeParamsMap(json.RawMessage(raw))
+		var want map[string]any
+		wantErr := json.Unmarshal([]byte(raw), &want)
+		if (gotErr != nil) != (wantErr != nil) {
+			t.Fatalf("decodeParamsMap(%q) err=%v, wantErr=%v", raw, gotErr, wantErr)
+		}
+		if wantErr == nil {
+			if len(want) == 0 && len(got) == 0 {
+				continue
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("decodeParamsMap(%q) = %#v, want %#v", raw, got, want)
+			}
+		}
+	}
+}
+
+func TestSearchTerminalTextMultiMatchParity(t *testing.T) {
+	text := makeBenchScrollback(600, true)
+	for _, caseSens := range []bool{false, true} {
+		for _, q := range []string{"error", "ERROR", "worker/pool.go:88", "nonexistent", "line\nbreak"} {
+			got, gotTotal, err := searchTerminalText(text, q, false, caseSens, 50)
+			if err != nil {
+				t.Fatalf("search(%q, cs=%v): %v", q, caseSens, err)
+			}
+			// Reference line-by-line scan.
+			lines := strings.Split(text, "\n")
+			var want []map[string]any
+			wantTotal := 0
+			for idx, ln := range lines {
+				var ok bool
+				if caseSens {
+					ok = strings.Contains(ln, q)
+				} else {
+					ok = strings.Contains(strings.ToLower(ln), strings.ToLower(q))
+				}
+				if ok {
+					wantTotal++
+					if len(want) < 50 {
+						want = append(want, map[string]any{
+							"line": idx + 1,
+							"text": strings.TrimRight(ln, "\r "),
+						})
+					}
+				}
+			}
+			if want == nil {
+				want = []map[string]any{}
+			}
+			if gotTotal != wantTotal || !reflect.DeepEqual(got, want) {
+				t.Fatalf("search(%q, cs=%v): got (%d, %v), want (%d, %v)", q, caseSens, gotTotal, got, wantTotal, want)
+			}
 		}
 	}
 }

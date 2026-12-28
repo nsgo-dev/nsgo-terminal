@@ -166,16 +166,31 @@ func (c *clientConn) toRecord() protocol.ClientRecord {
 	}
 }
 
+type eventEnvelope struct {
+	msg protocol.Message
+	ev  protocol.Event
+}
+
 // --- Event Publishing ---
 
 func (s *Server) publishEvent(ev protocol.Event) {
 	ev.Seq = s.eventSeq.Add(1)
+
+	s.mu.RLock()
+	if len(s.clients) == 0 {
+		s.mu.RUnlock()
+		return
+	}
 	if ev.Timestamp.IsZero() {
 		ev.Timestamp = time.Now().UTC()
 	}
-	msg := protocol.NewEventMessage(&ev)
+	env := &eventEnvelope{ev: ev}
+	env.msg = protocol.Message{
+		Type:  protocol.MessageTypeEvent,
+		Event: &env.ev,
+	}
+	msg := &env.msg
 
-	s.mu.RLock()
 	if ev.ClientID != "" {
 		if cc, ok := s.clients[ev.ClientID]; ok {
 			cc.send(msg)
@@ -183,8 +198,9 @@ func (s *Server) publishEvent(ev protocol.Event) {
 		s.mu.RUnlock()
 		return
 	}
+	sessID := ev.SessionID
 	for _, cc := range s.clients {
-		if cc.attachAll || ev.SessionID == "" || cc.attachedSessions[ev.SessionID] || cc.sessionID == ev.SessionID {
+		if cc.attachAll || sessID == "" || cc.sessionID == sessID || cc.attachedSessions[sessID] {
 			cc.send(msg)
 		}
 	}
@@ -305,9 +321,15 @@ func (s *Server) sessionSummariesLocked() []protocol.SessionSummary {
 		}
 		blockCount := 0
 		for _, w := range sess.windows {
-			for _, l := range w.layout.AllLayers() {
+			if w.layout == nil {
+				continue
+			}
+			if w.layout.Tiled != nil && w.layout.Tiled.Tree != nil {
+				blockCount += w.layout.Tiled.Tree.BlockCount()
+			}
+			for _, l := range w.layout.Floating {
 				if l.Tree != nil {
-					blockCount += len(l.Tree.BlockOrder())
+					blockCount += l.Tree.BlockCount()
 				}
 			}
 		}
@@ -798,12 +820,25 @@ func (s *Server) resolveBlockLocked(sessID, blockID string, cc *clientConn) (*se
 			return sess, w, b, nil
 		}
 	}
-	for _, l := range w.layout.AllLayers() {
+	var firstBlock *blockEntry
+	findFirst := func(bid string) bool {
+		if b, ok := s.blocks[bid]; ok {
+			firstBlock = b
+			return false
+		}
+		return true
+	}
+	if w.layout.Tiled != nil && w.layout.Tiled.Tree != nil {
+		w.layout.Tiled.Tree.ForEachBlock(findFirst)
+		if firstBlock != nil {
+			return sess, w, firstBlock, nil
+		}
+	}
+	for _, l := range w.layout.Floating {
 		if l.Tree != nil {
-			for _, bid := range l.Tree.BlockOrder() {
-				if b, ok := s.blocks[bid]; ok {
-					return sess, w, b, nil
-				}
+			l.Tree.ForEachBlock(findFirst)
+			if firstBlock != nil {
+				return sess, w, firstBlock, nil
 			}
 		}
 	}
@@ -820,11 +855,213 @@ func decodeParamsMap(raw json.RawMessage) (map[string]any, error) {
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || bytes.Equal(trimmed, []byte("{}")) {
 		return nil, nil
 	}
+	if m, ok := decodeParamsMapFast(trimmed); ok {
+		return m, nil
+	}
 	var m map[string]any
 	if err := json.Unmarshal(trimmed, &m); err != nil {
 		return nil, protocol.NewRPCError(protocol.ErrCodeInvalidArgument, fmt.Sprintf("invalid params object: %v", err), nil)
 	}
 	return m, nil
+}
+
+func skipParamWS(b []byte, i int) int {
+	for i < len(b) {
+		switch b[i] {
+		case ' ', '\t', '\r', '\n':
+			i++
+		default:
+			return i
+		}
+	}
+	return i
+}
+
+func scanSimpleParamString(b []byte, i int) ([]byte, int, bool) {
+	if i >= len(b) || b[i] != '"' {
+		return nil, 0, false
+	}
+	i++
+	start := i
+	for i < len(b) {
+		c := b[i]
+		if c == '"' {
+			return b[start:i], i + 1, true
+		}
+		if c == '\\' || c < 0x20 || c >= 0x80 {
+			return nil, 0, false
+		}
+		i++
+	}
+	return nil, 0, false
+}
+
+// decodeParamsMapFast decodes flat JSON objects with simple ASCII string/int/bool/null
+// values without encoding/json reflection. Numeric values are stored as float64 to match
+// encoding/json.Unmarshal into map[string]any identically.
+func decodeParamsMapFast(b []byte) (map[string]any, bool) {
+	if len(b) < 2 || b[0] != '{' {
+		return nil, false
+	}
+	i := skipParamWS(b, 1)
+	if i < len(b) && b[i] == '}' {
+		if skipParamWS(b, i+1) == len(b) {
+			return make(map[string]any), true
+		}
+		return nil, false
+	}
+
+	type kvEntry struct {
+		key    []byte
+		strVal []byte
+		numVal float64
+		boolV  bool
+		kind   uint8 // 0=string, 1=float64, 2=bool, 3=null
+	}
+	var entries [8]kvEntry
+	nEnt := 0
+	strTotal := 0
+
+	for {
+		if nEnt >= len(entries) {
+			return nil, false
+		}
+		k, next, ok := scanSimpleParamString(b, i)
+		if !ok {
+			return nil, false
+		}
+		i = skipParamWS(b, next)
+		if i >= len(b) || b[i] != ':' {
+			return nil, false
+		}
+		i = skipParamWS(b, i+1)
+		if i >= len(b) {
+			return nil, false
+		}
+		ent := kvEntry{key: k}
+		strTotal += len(k)
+		switch b[i] {
+		case '"':
+			v, end, ok := scanSimpleParamString(b, i)
+			if !ok {
+				return nil, false
+			}
+			ent.strVal = v
+			ent.kind = 0
+			strTotal += len(v)
+			i = end
+		case 't':
+			if i+4 > len(b) || b[i+1] != 'r' || b[i+2] != 'u' || b[i+3] != 'e' {
+				return nil, false
+			}
+			ent.kind = 2
+			ent.boolV = true
+			i += 4
+		case 'f':
+			if i+5 > len(b) || b[i+1] != 'a' || b[i+2] != 'l' || b[i+3] != 's' || b[i+4] != 'e' {
+				return nil, false
+			}
+			ent.kind = 2
+			ent.boolV = false
+			i += 5
+		case 'n':
+			if i+4 > len(b) || b[i+1] != 'u' || b[i+2] != 'l' || b[i+3] != 'l' {
+				return nil, false
+			}
+			ent.kind = 3
+			i += 4
+		default:
+			neg := false
+			if b[i] == '-' {
+				neg = true
+				i++
+				if i >= len(b) {
+					return nil, false
+				}
+			}
+			if b[i] < '0' || b[i] > '9' {
+				return nil, false
+			}
+			if b[i] == '0' && i+1 < len(b) && b[i+1] >= '0' && b[i+1] <= '9' {
+				return nil, false
+			}
+			var val int64
+			digits := 0
+			for i < len(b) && b[i] >= '0' && b[i] <= '9' {
+				if digits >= 15 {
+					return nil, false
+				}
+				val = val*10 + int64(b[i]-'0')
+				i++
+				digits++
+			}
+			if i < len(b) && (b[i] == '.' || b[i] == 'e' || b[i] == 'E') {
+				return nil, false
+			}
+			if neg {
+				val = -val
+			}
+			ent.kind = 1
+			ent.numVal = float64(val)
+		}
+		entries[nEnt] = ent
+		nEnt++
+
+		i = skipParamWS(b, i)
+		if i >= len(b) {
+			return nil, false
+		}
+		if b[i] == ',' {
+			i = skipParamWS(b, i+1)
+			continue
+		}
+		if b[i] == '}' {
+			if skipParamWS(b, i+1) != len(b) {
+				return nil, false
+			}
+			break
+		}
+		return nil, false
+	}
+
+	var packed string
+	if strTotal > 0 {
+		var stack [256]byte
+		var dst []byte
+		if strTotal <= len(stack) {
+			dst = stack[:0]
+		} else {
+			dst = make([]byte, 0, strTotal)
+		}
+		for idx := 0; idx < nEnt; idx++ {
+			dst = append(dst, entries[idx].key...)
+			if entries[idx].kind == 0 {
+				dst = append(dst, entries[idx].strVal...)
+			}
+		}
+		packed = string(dst)
+	}
+
+	out := make(map[string]any, nEnt)
+	off := 0
+	for idx := 0; idx < nEnt; idx++ {
+		e := entries[idx]
+		k := packed[off : off+len(e.key)]
+		off += len(e.key)
+		switch e.kind {
+		case 0:
+			v := packed[off : off+len(e.strVal)]
+			off += len(e.strVal)
+			out[k] = v
+		case 1:
+			out[k] = e.numVal
+		case 2:
+			out[k] = e.boolV
+		case 3:
+			out[k] = nil
+		}
+	}
+	return out, true
 }
 
 func stringArg(m map[string]any, keys ...string) string {

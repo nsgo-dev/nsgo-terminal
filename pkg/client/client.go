@@ -472,7 +472,8 @@ func (c *Client) RawCall(ctx context.Context, method, sessionID string, params a
 		return nil, err
 	}
 
-	id := "req-" + strconv.FormatUint(c.reqSeq.Add(1), 10)
+	var idBuf [24]byte
+	id := string(strconv.AppendUint(append(idBuf[:0], "req-"...), c.reqSeq.Add(1), 10))
 	req, err := protocol.NewRequest(id, method, sessionID, params)
 	if err != nil {
 		return nil, err

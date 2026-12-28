@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"cmp"
+	"math/bits"
 	"strings"
 	"sync"
 	"time"
@@ -251,7 +252,6 @@ func (d *Detector) FeedNotification(n protocol.TerminalNotification) {
 // Codex, Gemini CLI, and shells to communicate spinner/active states).
 func (d *Detector) FeedTitle(title string) {
 	d.mu.Lock()
-	now := d.now()
 	if d.nativeCodexLocked() && !isShellTitle(title) {
 		d.mu.Unlock()
 		return
@@ -261,6 +261,7 @@ func (d *Detector) FeedTitle(title string) {
 		d.hasAgent = true
 	} else if d.hasAgent && isShellTitle(title) {
 		// Shell reclaimed the window title: the coding agent exited back to the shell.
+		now := d.now()
 		d.hasAgent = false
 		d.activeAgent = Info{}
 		d.recentBuf = d.recentBuf[:0]
@@ -278,35 +279,54 @@ func (d *Detector) FeedTitle(title string) {
 		return
 	}
 
-	if !d.hasAgent || now.Before(d.explicitUntil) {
+	if !d.hasAgent {
+		d.mu.Unlock()
+		return
+	}
+	if !d.explicitUntil.IsZero() && d.now().Before(d.explicitUntil) {
 		d.mu.Unlock()
 		return
 	}
 
 	// Claude Code / Codex / Gemini place Braille or star spinner runes in the window title while working.
 	hasSpinner := false
-	for _, r := range title {
+	for i := 0; i < len(title); {
+		if title[i] < utf8.RuneSelf {
+			i++
+			continue
+		}
+		r, sz := utf8.DecodeRuneInString(title[i:])
 		if isSpinnerRune(r) {
 			hasSpinner = true
 			break
 		}
+		i += sz
 	}
 
-	var next protocol.ProgramStatus
-	var shouldEmit bool
+	var nextState string
 	if hasSpinner {
-		next = d.makeStatusLocked(protocol.ProgramStateWorking, "", now)
-		shouldEmit = true
-	} else if strings.ContainsRune(title, '✳') && d.status.State == protocol.ProgramStateWorking {
+		nextState = protocol.ProgramStateWorking
+	} else if d.status.State == protocol.ProgramStateWorking && strings.ContainsRune(title, '✳') {
 		// Claude Code switches title prefix from Braille spinner (⠋..⠏) to steady '✳' when finished.
-		next = d.makeStatusLocked(protocol.ProgramStateDone, "", now)
-		shouldEmit = true
-	}
-
-	if !shouldEmit {
+		nextState = protocol.ProgramStateDone
+	} else {
 		d.mu.Unlock()
 		return
 	}
+
+	// Avoid time.Now() on steady-state spinner frames that debounce to a no-op.
+	if d.hasEmitted &&
+		d.status.App == "" &&
+		d.status.State == nextState &&
+		d.status.Message == "" &&
+		d.status.Progress == nil &&
+		d.status.ID == string(d.activeAgent.Kind) &&
+		d.status.Label == d.activeAgent.Name {
+		d.mu.Unlock()
+		return
+	}
+
+	next := d.makeStatusLocked(nextState, "", d.now())
 	cb, emit := d.commitLocked(next)
 	d.mu.Unlock()
 	if emit && cb != nil {
@@ -509,9 +529,7 @@ func (d *Detector) FeedOutput(raw []byte) {
 			d.mu.Unlock()
 			return
 		}
-		var lowerArr [maxRecentBytes]byte
-		lower := lowerASCIIBuf(lowerArr[:], d.recentBuf)
-		if info, ok := identifyFromLowerBytes(lower); ok {
+		if info, ok := identifyFromRawBytes(d.recentBuf); ok {
 			d.activeAgent = info
 			d.hasAgent = true
 		} else {
@@ -520,8 +538,7 @@ func (d *Detector) FeedOutput(raw []byte) {
 		}
 	}
 
-	now := d.now()
-	if now.Before(d.explicitUntil) {
+	if !d.explicitUntil.IsZero() && d.now().Before(d.explicitUntil) {
 		d.mu.Unlock()
 		return
 	}
@@ -537,7 +554,7 @@ func (d *Detector) FeedOutput(raw []byte) {
 		return
 	}
 
-	st := d.makeStatusLocked(nextState, msg, now)
+	st := d.makeStatusLocked(nextState, msg, d.now())
 	cb, emit := d.commitLocked(st)
 	d.mu.Unlock()
 	if emit && cb != nil {
@@ -589,97 +606,122 @@ const (
 	ansiOSCESC
 )
 
-func lowerASCIIBuf(dst, src []byte) []byte {
-	n := min(len(dst), len(src))
-	dst = dst[:n]
-	for i := 0; i < n; i++ {
-		c := src[i]
-		if c >= 'A' && c <= 'Z' {
-			c += 'a' - 'A'
-		}
-		dst[i] = c
+func compactRecentBuf(buf []byte) []byte {
+	if len(buf) <= maxRecentBytes {
+		return buf
 	}
-	return dst
-}
-
-func (d *Detector) compactRecentLocked() {
-	if len(d.recentBuf) <= maxRecentBytes {
-		return
-	}
-	trim := len(d.recentBuf) - maxRecentBytes
+	trim := len(buf) - maxRecentBytes
 	// Avoid splitting a multi-byte UTF-8 rune.
-	for trim < len(d.recentBuf) && !utf8.RuneStart(d.recentBuf[trim]) {
+	for trim < len(buf) && !utf8.RuneStart(buf[trim]) {
 		trim++
 	}
-	d.recentBuf = append(d.recentBuf[:0], d.recentBuf[trim:]...)
+	return append(buf[:0], buf[trim:]...)
 }
 
 func (d *Detector) appendStrippedLocked(raw []byte) bool {
 	appended := false
+	state := d.ansiState
+	buf := d.recentBuf
 	i := 0
 	n := len(raw)
+	const maxSlack = maxRecentBytes * 8
 	for i < n {
-		switch d.ansiState {
+		switch state {
 		case ansiGround:
-			start := i
-			for i < n && raw[i] >= 0x20 {
-				i++
-			}
-			if i > start {
-				seg := raw[start:i]
-				appended = true
-				if len(seg) >= maxRecentBytes {
-					trim := len(seg) - maxRecentBytes
-					for trim < len(seg) && !utf8.RuneStart(seg[trim]) {
-						trim++
+			const (
+				sp8 = 0x2020202020202020
+				hi8 = 0x8080808080808080
+			)
+			for i < n {
+				start := i
+				for i+8 <= n {
+					w := uint64(raw[i]) | uint64(raw[i+1])<<8 | uint64(raw[i+2])<<16 | uint64(raw[i+3])<<24 |
+						uint64(raw[i+4])<<32 | uint64(raw[i+5])<<40 | uint64(raw[i+6])<<48 | uint64(raw[i+7])<<56
+					if z := (w - sp8) & ^w & hi8; z != 0 {
+						i += bits.TrailingZeros64(z) >> 3
+						break
 					}
-					d.recentBuf = append(d.recentBuf[:0], seg[trim:]...)
-				} else {
-					if len(d.recentBuf)+len(seg) > maxRecentBytes*4 {
-						d.compactRecentLocked()
-					}
-					d.recentBuf = append(d.recentBuf, seg...)
+					i += 8
 				}
-			}
-			if i >= n {
-				break
-			}
-			b := raw[i]
-			i++
-			if b == 0x1b {
-				d.ansiState = ansiESC
-			} else if b == '\n' || b == '\r' {
-				if len(d.recentBuf) == 0 || d.recentBuf[len(d.recentBuf)-1] != '\n' {
-					if len(d.recentBuf) >= maxRecentBytes*4 {
-						d.compactRecentLocked()
+				for i < n && raw[i] >= 0x20 {
+					i++
+				}
+				if i > start {
+					seg := raw[start:i]
+					appended = true
+					if len(seg) >= maxRecentBytes {
+						trim := len(seg) - maxRecentBytes
+						for trim < len(seg) && !utf8.RuneStart(seg[trim]) {
+							trim++
+						}
+						buf = append(buf[:0], seg[trim:]...)
+					} else {
+						if len(buf)+len(seg) > maxSlack {
+							buf = compactRecentBuf(buf)
+						}
+						buf = append(buf, seg...)
 					}
-					d.recentBuf = append(d.recentBuf, '\n')
+				}
+				if i >= n {
+					break
+				}
+				b := raw[i]
+				i++
+				if b == 0x1b {
+					// Fast inline CSI skip (\x1b[...<final>) without state-machine bounce.
+					if i < n && raw[i] == '[' {
+						i++
+						found := false
+						for i < n {
+							c := raw[i]
+							i++
+							if c >= 0x40 && c <= 0x7e {
+								found = true
+								break
+							}
+						}
+						if !found {
+							state = ansiCSI
+							break
+						}
+						continue
+					}
+					state = ansiESC
+					break
+				}
+				if b == '\n' || b == '\r' {
+					if len(buf) == 0 || buf[len(buf)-1] != '\n' {
+						if len(buf) >= maxSlack {
+							buf = compactRecentBuf(buf)
+						}
+						buf = append(buf, '\n')
+						appended = true
+					}
+				} else if b == '\t' {
+					if len(buf) >= maxSlack {
+						buf = compactRecentBuf(buf)
+					}
+					buf = append(buf, '\t')
 					appended = true
 				}
-			} else if b == '\t' {
-				if len(d.recentBuf) >= maxRecentBytes*4 {
-					d.compactRecentLocked()
-				}
-				d.recentBuf = append(d.recentBuf, '\t')
-				appended = true
 			}
 		case ansiESC:
 			b := raw[i]
 			i++
 			switch b {
 			case '[':
-				d.ansiState = ansiCSI
+				state = ansiCSI
 			case ']':
-				d.ansiState = ansiOSC
+				state = ansiOSC
 			default:
-				d.ansiState = ansiGround
+				state = ansiGround
 			}
 		case ansiCSI:
 			for i < n {
 				b := raw[i]
 				i++
 				if b >= 0x40 && b <= 0x7e {
-					d.ansiState = ansiGround
+					state = ansiGround
 					break
 				}
 			}
@@ -688,11 +730,11 @@ func (d *Detector) appendStrippedLocked(raw []byte) bool {
 				b := raw[i]
 				i++
 				if b == 0x07 {
-					d.ansiState = ansiGround
+					state = ansiGround
 					break
 				}
 				if b == 0x1b {
-					d.ansiState = ansiOSCESC
+					state = ansiOSCESC
 					break
 				}
 			}
@@ -700,83 +742,205 @@ func (d *Detector) appendStrippedLocked(raw []byte) bool {
 			b := raw[i]
 			i++
 			if b == '\\' {
-				d.ansiState = ansiGround
+				state = ansiGround
 			} else if b == ']' {
-				d.ansiState = ansiOSC
+				state = ansiOSC
 			} else {
-				d.ansiState = ansiGround
+				state = ansiGround
 			}
 		}
 	}
-	d.compactRecentLocked()
+	d.ansiState = state
+	d.recentBuf = compactRecentBuf(buf)
 	return appended
 }
 
-var (
-	litAllow      = []byte("allow")
-	litConfirm    = []byte("confirm")
-	litEscSp      = []byte("esc ")
-	litThinking   = []byte("thinking")
-	litGenerating = []byte("generating")
-	litError      = []byte("error")
+// acDFA is a compact, alphabet-compressed Aho-Corasick DFA that folds ASCII uppercase
+// to lowercase during transition lookup so multi-pattern detection runs in one zero-alloc pass.
+type acDFA struct {
+	charClass [256]uint8
+	stride    int
+	next      []uint16 // flat [numStates * stride] transition table
+	out       []uint16 // per-state bitmask of matched patterns
+}
 
-	blockedAllowNeedles = [][]byte{
-		[]byte("allow once"),
-		[]byte("allow for this session"),
-		[]byte("yes, allow"),
-		[]byte("allow this tool"),
-		[]byte("allow execution"),
+type acPattern struct {
+	lit string
+	bit uint16
+}
+
+func buildACDFA(patterns []acPattern) acDFA {
+	var d acDFA
+	nextClass := uint8(1)
+	for _, p := range patterns {
+		for i := 0; i < len(p.lit); i++ {
+			b := p.lit[i]
+			if d.charClass[b] == 0 {
+				d.charClass[b] = nextClass
+				if b >= 'a' && b <= 'z' {
+					d.charClass[b-('a'-'A')] = nextClass
+				}
+				nextClass++
+			}
+		}
 	}
-	blockedConfirmNeedles = [][]byte{
-		[]byte("waiting for confirmation"),
-		[]byte("press enter to confirm"),
+	stride := int(nextClass)
+	d.stride = stride
+
+	// Build trie.
+	trie := [][]int{make([]int, stride)}
+	out := []uint16{0}
+	for _, p := range patterns {
+		cur := 0
+		for i := 0; i < len(p.lit); i++ {
+			c := int(d.charClass[p.lit[i]])
+			nxt := trie[cur][c]
+			if nxt == 0 {
+				nxt = len(trie)
+				trie[cur][c] = nxt
+				trie = append(trie, make([]int, stride))
+				out = append(out, 0)
+			}
+			cur = nxt
+		}
+		out[cur] |= p.bit
 	}
-	blockedQuestionNeedles = [][]byte{
-		[]byte("apply this change?"),
-		[]byte("run shell command?"),
-		[]byte("continue? [y/n]"),
+
+	// Build Aho-Corasick failure links and complete DFA transitions via BFS.
+	fail := make([]int, len(trie))
+	queue := make([]int, 0, len(trie))
+	for c := 0; c < stride; c++ {
+		if nxt := trie[0][c]; nxt != 0 {
+			queue = append(queue, nxt)
+		}
 	}
-	blockedOtherNeedles = [][]byte{
-		[]byte("do you want to proceed"),
-		[]byte("would you like to run"),
-		[]byte("approve command"),
-		[]byte("permission required"),
-		[]byte("(y)es/(n)o"),
+	for head := 0; head < len(queue); head++ {
+		u := queue[head]
+		f := fail[u]
+		out[u] |= out[f]
+		for c := 0; c < stride; c++ {
+			if v := trie[u][c]; v != 0 {
+				fail[v] = trie[f][c]
+				queue = append(queue, v)
+			} else {
+				trie[u][c] = trie[f][c]
+			}
+		}
 	}
-	workingEscNeedles = [][]byte{
-		[]byte("esc to interrupt"),
-		[]byte("esc to cancel"),
-		[]byte("esc interrupt"),
+
+	d.next = make([]uint16, len(trie)*stride)
+	for s, row := range trie {
+		base := s * stride
+		for c, nxt := range row {
+			d.next[base+c] = uint16(nxt)
+		}
 	}
-	workingThinkingNeedles = [][]byte{
-		[]byte("thinking…"),
-		[]byte("thinking..."),
+	d.out = out
+	return d
+}
+
+func (d *acDFA) matchBytes(b []byte) uint16 {
+	var state uint16
+	var mask uint16
+	stride := d.stride
+	next := d.next
+	out := d.out
+	cls := &d.charClass
+	for _, c := range b {
+		state = next[int(state)*stride+int(cls[c])]
+		mask |= out[state]
 	}
-	workingGeneratingNeedles = [][]byte{
-		[]byte("generating…"),
-		[]byte("generating..."),
+	return mask
+}
+
+func (d *acDFA) matchString(s string) uint16 {
+	var state uint16
+	var mask uint16
+	stride := d.stride
+	next := d.next
+	out := d.out
+	cls := &d.charClass
+	for i := 0; i < len(s); i++ {
+		state = next[int(state)*stride+int(cls[s[i]])]
+		mask |= out[state]
 	}
-	workingOtherNeedles = [][]byte{
-		[]byte("ctrl+c to cancel"),
-		[]byte("working ("),
-		[]byte("compacting conversation"),
-	}
-	errorErrNeedles = [][]byte{
-		[]byte("apierror"),
-		[]byte("overloadederror"),
-	}
-	errorOtherNeedles = [][]byte{
-		[]byte("rate limit exceeded"),
-		[]byte("authentication failed"),
-		[]byte("invalid api key"),
-		[]byte("quota exceeded"),
-	}
-	doneNeedles = [][]byte{
-		[]byte("total cost:"),
-		[]byte("applied edit to"),
-		[]byte("what can i help"),
-		[]byte("type your message"),
-	}
+	return mask
+}
+
+const (
+	bannerBitClaude uint16 = 1 << iota
+	bannerBitCodex
+	bannerBitGemini
+	bannerBitOpenCodeSpace
+	bannerBitCtrlPlus
+	bannerBitAider
+	bannerBitGoose
+)
+
+const (
+	cueBitBlocked uint16 = 1 << iota
+	cueBitWorking
+	cueBitError
+	cueBitDone
+)
+
+var (
+	bannerDFA = buildACDFA([]acPattern{
+		{"claude code", bannerBitClaude},
+		{"welcome to claude", bannerBitClaude},
+		{"openai codex", bannerBitCodex},
+		{"codex cli", bannerBitCodex},
+		{"gemini cli", bannerBitGemini},
+		{"google gemini", bannerBitGemini},
+		{"opencode ", bannerBitOpenCodeSpace},
+		{"ctrl+", bannerBitCtrlPlus},
+		{"aider v", bannerBitAider},
+		{"aider.chat", bannerBitAider},
+		{"starting goose", bannerBitGoose},
+		{"goose session", bannerBitGoose},
+	})
+
+	cueDFA = buildACDFA([]acPattern{
+		{"allow once", cueBitBlocked},
+		{"allow for this session", cueBitBlocked},
+		{"yes, allow", cueBitBlocked},
+		{"allow this tool", cueBitBlocked},
+		{"allow execution", cueBitBlocked},
+		{"waiting for confirmation", cueBitBlocked},
+		{"press enter to confirm", cueBitBlocked},
+		{"apply this change?", cueBitBlocked},
+		{"run shell command?", cueBitBlocked},
+		{"continue? [y/n]", cueBitBlocked},
+		{"do you want to proceed", cueBitBlocked},
+		{"would you like to run", cueBitBlocked},
+		{"approve command", cueBitBlocked},
+		{"permission required", cueBitBlocked},
+		{"(y)es/(n)o", cueBitBlocked},
+
+		{"esc to interrupt", cueBitWorking},
+		{"esc to cancel", cueBitWorking},
+		{"esc interrupt", cueBitWorking},
+		{"thinking…", cueBitWorking},
+		{"thinking...", cueBitWorking},
+		{"generating…", cueBitWorking},
+		{"generating...", cueBitWorking},
+		{"ctrl+c to cancel", cueBitWorking},
+		{"working (", cueBitWorking},
+		{"compacting conversation", cueBitWorking},
+
+		{"apierror", cueBitError},
+		{"overloadederror", cueBitError},
+		{"rate limit exceeded", cueBitError},
+		{"authentication failed", cueBitError},
+		{"invalid api key", cueBitError},
+		{"quota exceeded", cueBitError},
+
+		{"total cost:", cueBitDone},
+		{"applied edit to", cueBitDone},
+		{"what can i help", cueBitDone},
+		{"type your message", cueBitDone},
+	})
+
 	litPromptHeavy   = []byte("❯")
 	litPromptHeavySp = []byte("❯ ")
 	litPromptAngle   = []byte("›")
@@ -785,47 +949,39 @@ var (
 	litPromptGTSp    = []byte("> ")
 )
 
-func hasBlockedCue(joined []byte) bool {
-	if bytes.Contains(joined, litAllow) && bytesContainsAny(joined, blockedAllowNeedles) {
-		return true
+func lastIndexNLBytes(b []byte) int {
+	const (
+		lo8 = 0x0101010101010101
+		hi8 = 0x8080808080808080
+		nl8 = 0x0a0a0a0a0a0a0a0a
+	)
+	i := len(b)
+	for i >= 8 {
+		i -= 8
+		w := uint64(b[i]) | uint64(b[i+1])<<8 | uint64(b[i+2])<<16 | uint64(b[i+3])<<24 |
+			uint64(b[i+4])<<32 | uint64(b[i+5])<<40 | uint64(b[i+6])<<48 | uint64(b[i+7])<<56
+		x := w ^ nl8
+		if z := (x - lo8) & ^x & hi8; z != 0 {
+			return i + 7 - (bits.LeadingZeros64(z) >> 3)
+		}
 	}
-	if bytes.IndexByte(joined, '?') >= 0 && bytesContainsAny(joined, blockedQuestionNeedles) {
-		return true
+	for i > 0 {
+		i--
+		if b[i] == '\n' {
+			return i
+		}
 	}
-	if bytes.Contains(joined, litConfirm) && bytesContainsAny(joined, blockedConfirmNeedles) {
-		return true
-	}
-	return bytesContainsAny(joined, blockedOtherNeedles)
-}
-
-func hasWorkingCue(joined []byte) bool {
-	if bytes.Contains(joined, litEscSp) && bytesContainsAny(joined, workingEscNeedles) {
-		return true
-	}
-	if bytes.Contains(joined, litThinking) && bytesContainsAny(joined, workingThinkingNeedles) {
-		return true
-	}
-	if bytes.Contains(joined, litGenerating) && bytesContainsAny(joined, workingGeneratingNeedles) {
-		return true
-	}
-	return bytesContainsAny(joined, workingOtherNeedles)
-}
-
-func hasErrorCue(joined []byte) bool {
-	if bytes.Contains(joined, litError) && bytesContainsAny(joined, errorErrNeedles) {
-		return true
-	}
-	return bytesContainsAny(joined, errorOtherNeedles)
+	return -1
 }
 
 // classifyAgentOutputBytes inspects the most recent plain-text terminal tail for
-// high-precision approval, working, error, and turn-complete signals without heap allocations.
+// high-precision approval, working, error, and turn-complete signals in one DFA pass.
 func classifyAgentOutputBytes(kind Kind, tail []byte, curState string) (string, string) {
 	// Scan from newest non-empty lines backwards (top 8 lines capture live footer/prompts).
 	var recent [8][]byte
 	recentCount := 0
 	for end := len(tail); end >= 0 && recentCount < 8; {
-		nl := bytes.LastIndexByte(tail[:end], '\n')
+		nl := lastIndexNLBytes(tail[:end])
 		ln := bytes.TrimSpace(tail[nl+1 : end])
 		if len(ln) > 0 {
 			recent[recentCount] = ln
@@ -840,44 +996,57 @@ func classifyAgentOutputBytes(kind Kind, tail []byte, curState string) (string, 
 		return "", ""
 	}
 
-	var joinedArr [616]byte
-	jLen := 0
-	for i := 0; i < recentCount; i++ {
-		if i > 0 && jLen < len(joinedArr) {
-			joinedArr[jLen] = '\n'
-			jLen++
+	// Run single-pass Aho-Corasick DFA over newest lines up to 616 bytes (matching prior cap).
+	var state uint16
+	var mask uint16
+	stride := cueDFA.stride
+	next := cueDFA.next
+	out := cueDFA.out
+	cls := &cueDFA.charClass
+	rem := 616
+	for i := 0; i < recentCount && rem > 0; i++ {
+		if i > 0 {
+			state = 0 // '\n' separator resets pattern match state
+			rem--
+			if rem == 0 {
+				break
+			}
 		}
 		ln := recent[i]
-		for k := 0; k < len(ln) && jLen < len(joinedArr); k++ {
-			c := ln[k]
-			if c >= 'A' && c <= 'Z' {
-				c += 'a' - 'A'
-			}
-			joinedArr[jLen] = c
-			jLen++
+		if len(ln) > rem {
+			ln = ln[:rem]
+		}
+		rem -= len(ln)
+		for _, c := range ln {
+			state = next[int(state)*stride+int(cls[c])]
+			mask |= out[state]
+		}
+		if mask&cueBitBlocked != 0 {
+			return protocol.ProgramStateBlocked, "Approval needed"
 		}
 	}
-	joined := joinedArr[:jLen]
 
 	// 1. Blocked / waiting for explicit user approval (highest priority).
-	if hasBlockedCue(joined) {
+	if mask&cueBitBlocked != 0 {
 		return protocol.ProgramStateBlocked, "Approval needed"
 	}
 
 	// 2. Working / actively executing or thinking.
-	if hasWorkingCue(joined) {
+	if mask&cueBitWorking != 0 {
 		return protocol.ProgramStateWorking, ""
 	}
 	// Check for active spinner glyph at the start of the newest lines.
 	for i := 0; i < recentCount && i < 3; i++ {
-		r, _ := utf8.DecodeRune(recent[i])
-		if isSpinnerRune(r) {
-			return protocol.ProgramStateWorking, ""
+		if recent[i][0] >= utf8.RuneSelf {
+			r, _ := utf8.DecodeRune(recent[i])
+			if isSpinnerRune(r) {
+				return protocol.ProgramStateWorking, ""
+			}
 		}
 	}
 
 	// 3. Explicit API / rate-limit / runtime failure.
-	if hasErrorCue(joined) {
+	if mask&cueBitError != 0 {
 		return protocol.ProgramStateError, "Agent error"
 	}
 
@@ -886,7 +1055,7 @@ func classifyAgentOutputBytes(kind Kind, tail []byte, curState string) (string, 
 		newest := recent[0]
 		if bytes.Equal(newest, litPromptHeavy) || bytes.Equal(newest, litPromptAngle) ||
 			bytes.HasPrefix(newest, litPromptHeavySp) || bytes.HasPrefix(newest, litPromptAngleSp) ||
-			bytesContainsAny(joined, doneNeedles) {
+			mask&cueBitDone != 0 {
 			return protocol.ProgramStateDone, ""
 		}
 		if kind == KindAider && (bytes.Equal(newest, litPromptGT) || bytes.HasPrefix(newest, litPromptGTSp)) {
@@ -895,15 +1064,6 @@ func classifyAgentOutputBytes(kind Kind, tail []byte, curState string) (string, 
 	}
 
 	return "", ""
-}
-
-func bytesContainsAny(s []byte, needles [][]byte) bool {
-	for _, n := range needles {
-		if bytes.Contains(s, n) {
-			return true
-		}
-	}
-	return false
 }
 
 func containsAny(s string, needles ...string) bool {

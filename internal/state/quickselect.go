@@ -1,6 +1,7 @@
 package state
 
 import (
+	"math/bits"
 	"strings"
 )
 
@@ -13,18 +14,82 @@ type QuickSelectItem struct {
 
 const hintAlphabet = "123456789abcdefghijklmnopqrstuvwxyz"
 
+const (
+	qsWord uint8 = 1 << iota
+	qsHexLower
+	qsHexAlpha
+	qsHexAny
+	qsPathBody
+	qsDigit
+)
+
+var qsTable = func() [256]uint8 {
+	var t [256]uint8
+	for c := '0'; c <= '9'; c++ {
+		t[c] |= qsWord | qsHexLower | qsHexAny | qsPathBody | qsDigit
+	}
+	for c := 'a'; c <= 'z'; c++ {
+		t[c] |= qsWord | qsPathBody
+		if c <= 'f' {
+			t[c] |= qsHexLower | qsHexAlpha | qsHexAny
+		}
+	}
+	for c := 'A'; c <= 'Z'; c++ {
+		t[c] |= qsWord | qsPathBody
+		if c <= 'F' {
+			t[c] |= qsHexAny
+		}
+	}
+	t['_'] |= qsWord | qsPathBody
+	for _, c := range []byte{'.', '/', '@', '+', '-'} {
+		t[c] |= qsPathBody
+	}
+	return t
+}()
+
+func lastIndexNLString(s string) int {
+	const (
+		lo8 = 0x0101010101010101
+		hi8 = 0x8080808080808080
+		nl8 = 0x0a0a0a0a0a0a0a0a
+	)
+	i := len(s)
+	for i >= 8 {
+		i -= 8
+		w := uint64(s[i]) | uint64(s[i+1])<<8 | uint64(s[i+2])<<16 | uint64(s[i+3])<<24 |
+			uint64(s[i+4])<<32 | uint64(s[i+5])<<40 | uint64(s[i+6])<<48 | uint64(s[i+7])<<56
+		x := w ^ nl8
+		if z := (x - lo8) & ^x & hi8; z != 0 {
+			return i + 7 - (bits.LeadingZeros64(z) >> 3)
+		}
+	}
+	for i > 0 {
+		i--
+		if s[i] == '\n' {
+			return i
+		}
+	}
+	return -1
+}
+
 // ExtractQuickSelectItems scans terminal text from bottom (most recent) to top and returns
 // unique, high-signal selectable tokens with single-key hints.
 func ExtractQuickSelectItems(text string, limit int) []QuickSelectItem {
 	if limit <= 0 || limit > len(hintAlphabet) {
 		limit = len(hintAlphabet)
 	}
-	seen := make(map[string]bool, limit)
-	out := make([]QuickSelectItem, 0, limit)
+	var seen map[string]bool
+	var out []QuickSelectItem
 
 	add := func(kind, tok string) {
 		tok = strings.TrimRight(strings.TrimSpace(tok), ".,;:!?")
-		if len(tok) < 3 || seen[tok] || len(out) >= limit {
+		if len(tok) < 3 || len(out) >= limit {
+			return
+		}
+		if seen == nil {
+			seen = make(map[string]bool, limit)
+			out = make([]QuickSelectItem, 0, limit)
+		} else if seen[tok] {
 			return
 		}
 		seen[tok] = true
@@ -38,20 +103,21 @@ func ExtractQuickSelectItems(text string, limit int) []QuickSelectItem {
 
 	// Scan newest lines first without splitting the entire scrollback upfront.
 	for end := len(text); end >= 0 && len(out) < limit; {
-		nl := strings.LastIndexByte(text[:end], '\n')
+		nl := lastIndexNLString(text[:end])
 		line := text[nl+1 : end]
-		if hasNonSpace(line) {
-			hasURL := strings.Contains(line, "://")
+		if len(line) >= 3 && hasNonSpace(line) {
+			hasSlash := strings.IndexByte(line, '/') >= 0
+			hasURL := hasSlash && strings.Contains(line, "://")
 			if hasURL {
 				scanURLs(line, add)
 			}
-			if len(line) >= 36 && strings.IndexByte(line, '-') >= 0 {
+			if len(line) >= 36 && strings.IndexByte(line[8:len(line)-27], '-') >= 0 {
 				scanUUIDs(line, add)
 			}
-			if strings.IndexByte(line, '/') >= 0 || strings.IndexByte(line, '~') >= 0 {
+			if hasSlash || strings.IndexByte(line, '~') >= 0 {
 				scanPaths(line, hasURL, add)
 			}
-			if len(line) >= 7 && strings.IndexByte(line, '.') >= 0 {
+			if len(line) >= 7 && strings.IndexByte(line[1:len(line)-5], '.') >= 0 {
 				scanIPv4s(line, add)
 			}
 			if len(line) >= 7 && len(out) < limit {
@@ -62,6 +128,9 @@ func ExtractQuickSelectItems(text string, limit int) []QuickSelectItem {
 			break
 		}
 		end = nl
+	}
+	if out == nil {
+		return []QuickSelectItem{}
 	}
 	return out
 }
@@ -123,8 +192,8 @@ func scanUUIDs(line string, add func(kind, tok string)) {
 		start := dash - 8
 		stop := start + 36
 		if line[start+13] == '-' && line[start+18] == '-' && line[start+23] == '-' &&
-			(start == 0 || !isWordByte(line[start-1])) &&
-			(stop == len(line) || !isWordByte(line[stop])) &&
+			(start == 0 || qsTable[line[start-1]]&qsWord == 0) &&
+			(stop == len(line) || qsTable[line[stop]]&qsWord == 0) &&
 			isHexRun(line[start:start+8]) &&
 			isHexRun(line[start+9:start+13]) &&
 			isHexRun(line[start+14:start+18]) &&
@@ -140,8 +209,7 @@ func scanUUIDs(line string, add func(kind, tok string)) {
 
 func isHexRun(s string) bool {
 	for i := 0; i < len(s); i++ {
-		b := s[i]
-		if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')) {
+		if qsTable[s[i]]&qsHexAny == 0 {
 			return false
 		}
 	}
@@ -168,23 +236,23 @@ func scanPaths(line string, hasURL bool, add func(kind, tok string)) {
 			continue
 		}
 		j := i + prefixLen
-		if j >= n || !isPathBodyByte(line[j]) {
+		if j >= n || qsTable[line[j]]&qsPathBody == 0 {
 			i++
 			continue
 		}
-		for j < n && isPathBodyByte(line[j]) {
+		for j < n && qsTable[line[j]]&qsPathBody != 0 {
 			j++
 		}
 		// Optional :line or :line:col suffix.
-		if j+1 < n && line[j] == ':' && line[j+1] >= '0' && line[j+1] <= '9' {
+		if j+1 < n && line[j] == ':' && qsTable[line[j+1]]&qsDigit != 0 {
 			k := j + 1
-			for k < n && line[k] >= '0' && line[k] <= '9' {
+			for k < n && qsTable[line[k]]&qsDigit != 0 {
 				k++
 			}
 			j = k
-			if j+1 < n && line[j] == ':' && line[j+1] >= '0' && line[j+1] <= '9' {
+			if j+1 < n && line[j] == ':' && qsTable[line[j+1]]&qsDigit != 0 {
 				k = j + 1
-				for k < n && line[k] >= '0' && line[k] <= '9' {
+				for k < n && qsTable[line[k]]&qsDigit != 0 {
 					k++
 				}
 				j = k
@@ -193,7 +261,7 @@ func scanPaths(line string, hasURL bool, add func(kind, tok string)) {
 		start, stop := i, j
 		i = stop
 
-		if start > 0 && isWordByte(line[start-1]) {
+		if start > 0 && qsTable[line[start-1]]&qsWord != 0 {
 			// Avoid matching mid-token slashes like "darwin/arm64" or "text/plain".
 			continue
 		}
@@ -214,26 +282,21 @@ func scanPaths(line string, hasURL bool, add func(kind, tok string)) {
 	}
 }
 
-func isPathBodyByte(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') ||
-		b == '.' || b == '_' || b == '/' || b == '@' || b == '+' || b == '-'
-}
-
 // scanIPv4s matches `\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b`.
 func scanIPv4s(line string, add func(kind, tok string)) {
 	n := len(line)
 	for pos := 1; pos < n-5; {
-		off := strings.IndexByte(line[pos:], '.')
+		off := strings.IndexByte(line[pos:n-5], '.')
 		if off < 0 {
 			return
 		}
 		dot1 := pos + off
 		// Walk back 1..3 ASCII digits for the first octet.
 		start := dot1
-		for start > 0 && dot1-start < 3 && line[start-1] >= '0' && line[start-1] <= '9' {
+		for start > 0 && dot1-start < 3 && qsTable[line[start-1]]&qsDigit != 0 {
 			start--
 		}
-		if start == dot1 || (start > 0 && isWordByte(line[start-1])) {
+		if start == dot1 || (start > 0 && qsTable[line[start-1]]&qsWord != 0) {
 			pos = dot1 + 1
 			continue
 		}
@@ -242,7 +305,7 @@ func scanIPv4s(line string, add func(kind, tok string)) {
 		ok := true
 		for oct := 0; oct < 3; oct++ {
 			dStart := cur
-			for cur < n && cur-dStart < 3 && line[cur] >= '0' && line[cur] <= '9' {
+			for cur < n && cur-dStart < 3 && qsTable[line[cur]]&qsDigit != 0 {
 				cur++
 			}
 			if cur == dStart {
@@ -262,17 +325,17 @@ func scanIPv4s(line string, add func(kind, tok string)) {
 			continue
 		}
 		// Optional :port (1..5 digits).
-		if cur+1 < n && line[cur] == ':' && line[cur+1] >= '0' && line[cur+1] <= '9' {
+		if cur+1 < n && line[cur] == ':' && qsTable[line[cur+1]]&qsDigit != 0 {
 			pStart := cur + 1
 			pEnd := pStart
-			for pEnd < n && pEnd-pStart < 5 && line[pEnd] >= '0' && line[pEnd] <= '9' {
+			for pEnd < n && pEnd-pStart < 5 && qsTable[line[pEnd]]&qsDigit != 0 {
 				pEnd++
 			}
-			if pEnd == n || !isWordByte(line[pEnd]) {
+			if pEnd == n || qsTable[line[pEnd]]&qsWord == 0 {
 				cur = pEnd
 			}
 		}
-		if cur < n && isWordByte(line[cur]) {
+		if cur < n && qsTable[line[cur]]&qsWord != 0 {
 			pos = dot1 + 1
 			continue
 		}
@@ -297,32 +360,65 @@ func containsURLPath(line, m string) bool {
 }
 
 // scanSHAs finds word-bounded lowercase hex tokens of length 7..40 that are not all digits.
+// Uses a stride-7 probe invariant to skip non-hex words and short tokens without per-byte scanning.
 func scanSHAs(line string, add func(kind, tok string)) {
 	n := len(line)
-	for i := 0; i < n; {
-		if !isWordByte(line[i]) {
-			i++
+	for i := 0; i+6 < n; {
+		p := i + 6
+		cls := qsTable[line[p]]
+		if cls&qsWord == 0 {
+			// Non-word byte at i+6: any word ending before p has length <= 6.
+			i = p + 1
 			continue
 		}
-		start := i
-		allHex := true
-		hasLetter := false
-		for i < n && isWordByte(line[i]) {
-			b := line[i]
-			if b >= 'a' && b <= 'f' {
-				hasLetter = true
-			} else if b < '0' || b > '9' {
-				allHex = false
+		if cls&qsHexLower == 0 {
+			// Non-hex word byte at i+6: skip the rest of this word; any preceding word has length <= 6.
+			j := p + 1
+			for j < n && qsTable[line[j]]&qsWord != 0 {
+				j++
 			}
-			i++
+			i = j + 1
+			continue
 		}
-		length := i - start
-		if allHex && hasLetter && length >= 7 && length <= 40 {
-			add("sha", line[start:i])
+
+		// line[p] is a lowercase hex char: find full enclosing word bounds [wStart, wEnd).
+		// By invariant, i is at 0 or immediately after a non-word byte, so wStart >= i.
+		wStart := p
+		allHex := true
+		hasAlpha := cls&qsHexAlpha != 0
+		for wStart > i {
+			c := qsTable[line[wStart-1]]
+			if c&qsWord == 0 {
+				break
+			}
+			if c&qsHexLower == 0 {
+				allHex = false
+			} else if c&qsHexAlpha != 0 {
+				hasAlpha = true
+			}
+			wStart--
 		}
+		wEnd := p + 1
+		for wEnd < n {
+			c := qsTable[line[wEnd]]
+			if c&qsWord == 0 {
+				break
+			}
+			if c&qsHexLower == 0 {
+				allHex = false
+			} else if c&qsHexAlpha != 0 {
+				hasAlpha = true
+			}
+			wEnd++
+		}
+		length := wEnd - wStart
+		if allHex && hasAlpha && length >= 7 && length <= 40 {
+			add("sha", line[wStart:wEnd])
+		}
+		i = wEnd + 1
 	}
 }
 
 func isWordByte(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+	return qsTable[b]&qsWord != 0
 }
