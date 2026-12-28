@@ -150,7 +150,7 @@ type Options struct {
 	OnNotification func(pane Pane, title, body string)
 	// OnBell runs when a program rings the bell.
 	OnBell func(Pane)
-	// OnOpenLink opens a link the user clicked and reports whether it did. Otherwise a web link opens in the browser.
+	// OnOpenLink opens a link the user clicked or tapped and reports whether it did. Otherwise a web link opens in the browser.
 	OnOpenLink func(terminal.Link) bool
 }
 
