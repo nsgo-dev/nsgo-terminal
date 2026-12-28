@@ -136,7 +136,7 @@ func ComputeFrom(cx *core.Scope, dark bool, th *terminal.Theme, tintWithTheme bo
 		accent = core.RGB(0x0969da)
 	}
 	if cx != nil && !tintWithTheme {
-		accent = cx.Palette().Accent
+		accent = cx.ResolveColor(cx.Palette().Accent)
 	} else if th.Palette[4] != 0 {
 		// Prefer saturated primary blue (palette[4]) over washed-out pastel bright blue.
 		accent = th.Palette[4]
@@ -164,8 +164,8 @@ func ComputeFrom(cx *core.Scope, dark bool, th *terminal.Theme, tintWithTheme bo
 	}
 
 	if !tintWithTheme && cx != nil {
-		p := ui.ColorsOf(cx).Now()
-		glass := withAlpha(p.Raised, 0.88)
+		p, resolve := ui.ColorsOf(cx).Now(), cx.ResolveColor
+		glass := withAlpha(resolve(p.Raised), 0.88)
 		spec := core.RGBA(0xffffff, 0.09)
 		if !dark {
 			spec = core.RGBA(0xffffff, 0.75)
@@ -175,26 +175,26 @@ func ComputeFrom(cx *core.Scope, dark bool, th *terminal.Theme, tintWithTheme bo
 			TermTheme:     th,
 			TermBG:        bg,
 			TermFG:        fg,
-			WindowBG:      p.Background,
-			CanvasBG:      p.Background,
-			SidebarBG:     p.Surface,
-			ToolbarBG:     p.Surface,
-			SurfaceBG:     p.Surface,
-			ElevatedBG:    p.Raised,
+			WindowBG:      resolve(p.Background),
+			CanvasBG:      resolve(p.Background),
+			SidebarBG:     resolve(p.Surface),
+			ToolbarBG:     resolve(p.Surface),
+			SurfaceBG:     resolve(p.Surface),
+			ElevatedBG:    resolve(p.Raised),
 			GlassBG:       glass,
-			InputBG:       p.Field,
-			HoverBG:       p.Hover,
-			ActiveBG:      withAlpha(p.Accent, 0.16),
-			Border:        p.Border,
-			Hairline:      p.Line,
+			InputBG:       resolve(p.Field),
+			HoverBG:       resolve(p.Hover),
+			ActiveBG:      withAlpha(accent, 0.16),
+			Border:        resolve(p.Border),
+			Hairline:      resolve(p.Line),
 			Specular:      spec,
-			Text:          p.Text,
-			TextMuted:     p.Muted,
-			TextFaint:     p.Faint,
-			Accent:        p.Accent,
-			AccentSoft:    withAlpha(p.Accent, 0.16),
-			OnAccent:      p.OnAccent,
-			PaneBorder:    withAlpha(p.Accent, 0.65),
+			Text:          resolve(p.Text),
+			TextMuted:     resolve(p.Muted),
+			TextFaint:     resolve(p.Faint),
+			Accent:        accent,
+			AccentSoft:    withAlpha(accent, 0.16),
+			OnAccent:      resolve(p.OnAccent),
+			PaneBorder:    withAlpha(accent, 0.65),
 			ModalScrim:    core.RGBA(0x04060a, 0.54),
 			StatusWorking: statusWorking,
 			StatusBlocked: statusBlocked,
@@ -346,8 +346,7 @@ func TagColor(name string) (core.Color, bool) {
 }
 
 func withAlpha(c core.Color, a float32) core.Color {
-	rgb := uint32(c >> 8)
-	return core.RGBA(rgb, a)
+	return c.WithAlpha(a)
 }
 
 func luminance(c core.Color) float64 {
