@@ -333,3 +333,52 @@ func TestInstallHooksIdempotent(t *testing.T) {
 		t.Fatalf("codex uninstall should preserve model setting and remove weft notify:\n%s", cuRes.Preview)
 	}
 }
+
+func TestDFABannerAndCueParity(t *testing.T) {
+	bannerCases := []struct {
+		text string
+		want Kind
+	}{
+		{"Welcome to Claude Code v1.2", KindClaude},
+		{"OPENAI CODEX CLI", KindCodex},
+		{"Google Gemini CLI", KindGemini},
+		{"opencode v0.2 — press Ctrl+P for palette", KindOpenCode},
+		{"opencode v0.2 without shortcut", KindUnknown},
+		{"Aider v0.80.0 (https://aider.chat)", KindAider},
+		{"Starting Goose session...", KindGoose},
+		{"normal shell output without agent banner", KindUnknown},
+	}
+	for _, tc := range bannerCases {
+		got, ok := IdentifyFromText(tc.text)
+		if tc.want == KindUnknown {
+			if ok {
+				t.Fatalf("IdentifyFromText(%q) = %q, want no match", tc.text, got.Kind)
+			}
+		} else if !ok || got.Kind != tc.want {
+			t.Fatalf("IdentifyFromText(%q) = (%q, %v), want %q", tc.text, got.Kind, ok, tc.want)
+		}
+	}
+
+	cueCases := []struct {
+		tail     string
+		curState string
+		kind     Kind
+		want     string
+	}{
+		{"Do you want to proceed?\n1. Yes", protocol.ProgramStateWorking, KindClaude, protocol.ProgramStateBlocked},
+		{"Press Enter to confirm", protocol.ProgramStateWorking, KindClaude, protocol.ProgramStateBlocked},
+		{"Thinking… (esc to interrupt)", protocol.ProgramStateIdle, KindClaude, protocol.ProgramStateWorking},
+		{"Generating...\nline 2", protocol.ProgramStateIdle, KindClaude, protocol.ProgramStateWorking},
+		{"APIError: Rate limit exceeded", protocol.ProgramStateWorking, KindClaude, protocol.ProgramStateError},
+		{"Total cost: $0.04\n❯ ", protocol.ProgramStateWorking, KindClaude, protocol.ProgramStateDone},
+		{"Applied edit to foo.go\n> ", protocol.ProgramStateWorking, KindAider, protocol.ProgramStateDone},
+		{"Blocked takes priority over Thinking…\nAllow once", protocol.ProgramStateWorking, KindClaude, protocol.ProgramStateBlocked},
+		{"just normal log output", protocol.ProgramStateWorking, KindClaude, ""},
+	}
+	for _, tc := range cueCases {
+		got, _ := classifyAgentOutputBytes(tc.kind, []byte(tc.tail), tc.curState)
+		if got != tc.want {
+			t.Fatalf("classifyAgentOutputBytes(%q) = %q, want %q", tc.tail, got, tc.want)
+		}
+	}
+}

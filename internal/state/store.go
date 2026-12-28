@@ -1043,15 +1043,20 @@ func (s *Store) reconcileRemoteViews(views []protocol.SessionView) {
 		if sess.SessionID == prevSessID {
 			hasPrevSess = true
 		}
+		markSeen := func(bid string) bool {
+			seenBlocks[bid] = true
+			return true
+		}
 		for _, w := range sess.Windows {
 			if w.Layout == nil {
 				continue
 			}
-			for _, layer := range w.Layout.AllLayers() {
+			if w.Layout.Tiled != nil && w.Layout.Tiled.Tree != nil {
+				w.Layout.Tiled.Tree.ForEachBlock(markSeen)
+			}
+			for _, layer := range w.Layout.Floating {
 				if layer.Tree != nil {
-					for _, bid := range layer.Tree.BlockOrder() {
-						seenBlocks[bid] = true
-					}
+					layer.Tree.ForEachBlock(markSeen)
 				}
 			}
 		}
@@ -1791,26 +1796,27 @@ func (s *Store) ActiveItems() []ActivityItem {
 			if w.Layout == nil {
 				continue
 			}
-			for _, layer := range w.Layout.AllLayers() {
-				if layer.Tree == nil {
-					continue
+			visit := func(bid string) bool {
+				blk := s.Blocks[bid]
+				if blk == nil || !statusEnabled(st, blk.Status.State) {
+					return true
 				}
-				for _, bid := range layer.Tree.BlockOrder() {
-					blk := s.Blocks[bid]
-					if blk == nil {
-						continue
-					}
-					if !statusEnabled(st, blk.Status.State) {
-						continue
-					}
-					out = append(out, ActivityItem{
-						SessionID:    sess.SessionID,
-						SessionLabel: sess.Label,
-						WindowID:     w.WindowID,
-						WindowLabel:  w.Label,
-						Block:        blk,
-						Priority:     statusPriority(blk.Status.State),
-					})
+				out = append(out, ActivityItem{
+					SessionID:    sess.SessionID,
+					SessionLabel: sess.Label,
+					WindowID:     w.WindowID,
+					WindowLabel:  w.Label,
+					Block:        blk,
+					Priority:     statusPriority(blk.Status.State),
+				})
+				return true
+			}
+			if w.Layout.Tiled != nil && w.Layout.Tiled.Tree != nil {
+				w.Layout.Tiled.Tree.ForEachBlock(visit)
+			}
+			for _, layer := range w.Layout.Floating {
+				if layer.Tree != nil {
+					layer.Tree.ForEachBlock(visit)
 				}
 			}
 		}

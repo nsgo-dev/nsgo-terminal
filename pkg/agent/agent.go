@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 )
 
 // Kind identifies a supported AI coding agent.
@@ -176,34 +177,20 @@ func normalizePackageToken(tok string) string {
 }
 
 var (
-	litClaude        = []byte("claude")
-	litClaudeCode    = []byte("claude code")
-	litClaudeSp      = []byte("claude ")
-	litWelcomeClaude = []byte("welcome to claude")
-	litCodex         = []byte("codex")
-	litOpenAICodex   = []byte("openai codex")
-	litCodexSp       = []byte("codex ")
-	litCodexCLI      = []byte("codex cli")
-	litGemini        = []byte("gemini")
-	litGeminiCLI     = []byte("gemini cli")
-	litGeminiSp      = []byte("gemini ")
-	litGoogleGemini  = []byte("google gemini")
-	litOpenCode      = []byte("opencode")
-	litOpenCodeSpace = []byte("opencode ")
-	litCtrlPlus      = []byte("ctrl+")
-	litAider         = []byte("aider")
-	litAiderSp       = []byte("aider ")
-	litAiderColon    = []byte("aider:")
-	litAiderV        = []byte("aider v")
-	litAiderChat     = []byte("aider.chat")
-	litGoose         = []byte("goose")
-	litGooseSp       = []byte("goose ")
-	litStartingGoose = []byte("starting goose")
-	litGooseSession  = []byte("goose session")
-	litAmpSp         = []byte("amp ")
-	litAmpCode       = []byte("amp code")
-	litCursorAgentD  = []byte("cursor-agent")
-	litCursorAgentS  = []byte("cursor agent")
+	litClaudeCode   = []byte("claude code")
+	litClaudeSp     = []byte("claude ")
+	litOpenAICodex  = []byte("openai codex")
+	litCodexSp      = []byte("codex ")
+	litGeminiCLI    = []byte("gemini cli")
+	litGeminiSp     = []byte("gemini ")
+	litOpenCode     = []byte("opencode")
+	litAiderSp      = []byte("aider ")
+	litAiderColon   = []byte("aider:")
+	litGooseSp      = []byte("goose ")
+	litAmpSp        = []byte("amp ")
+	litAmpCode      = []byte("amp code")
+	litCursorAgentD = []byte("cursor-agent")
+	litCursorAgentS = []byte("cursor agent")
 )
 
 func infoByKind(k Kind) (Info, bool) {
@@ -256,9 +243,24 @@ func IdentifyFromTitle(title string) (Info, bool) {
 		return Info{}, false
 	}
 	// Strip common leading spinner/status runes emitted by Claude Code / Codex / Gemini.
-	cleanedOrig := strings.TrimSpace(strings.TrimLeftFunc(trimmed, func(r rune) bool {
-		return isSpinnerRune(r) || r == '✳' || r == '✦' || r == '●' || r == '○' || r == '·' || r == '-'
-	}))
+	start := 0
+	for start < len(trimmed) {
+		b := trimmed[start]
+		if b < utf8.RuneSelf {
+			if b == '-' || b == ' ' || b == '\t' {
+				start++
+				continue
+			}
+			break
+		}
+		r, sz := utf8.DecodeRuneInString(trimmed[start:])
+		if isSpinnerRune(r) || r == '✳' || r == '✦' || r == '●' || r == '○' || r == '·' {
+			start += sz
+			continue
+		}
+		break
+	}
+	cleanedOrig := strings.TrimSpace(trimmed[start:])
 	if len(cleanedOrig) <= 256 {
 		var stack [256]byte
 		cleaned := toLowerASCIIBytes(stack[:], cleanedOrig)
@@ -306,30 +308,33 @@ func IdentifyFromTitle(title string) (Info, bool) {
 
 // IdentifyFromText detects an agent from distinctive startup banners or status footers.
 func IdentifyFromText(text string) (Info, bool) {
-	if len(text) <= maxRecentBytes {
-		var stack [maxRecentBytes]byte
-		return identifyFromLowerBytes(toLowerASCIIBytes(stack[:], text))
-	}
-	return identifyFromLowerBytes([]byte(strings.ToLower(text)))
+	return infoFromBannerMask(bannerDFA.matchString(text))
 }
 
-func identifyFromLowerBytes(lower []byte) (Info, bool) {
-	if bytes.Contains(lower, litClaude) && (bytes.Contains(lower, litClaudeCode) || bytes.Contains(lower, litWelcomeClaude)) {
+func identifyFromRawBytes(raw []byte) (Info, bool) {
+	return infoFromBannerMask(bannerDFA.matchBytes(raw))
+}
+
+func infoFromBannerMask(mask uint16) (Info, bool) {
+	if mask == 0 {
+		return Info{}, false
+	}
+	if mask&bannerBitClaude != 0 {
 		return infoByKind(KindClaude)
 	}
-	if bytes.Contains(lower, litCodex) && (bytes.Contains(lower, litOpenAICodex) || bytes.Contains(lower, litCodexCLI)) {
+	if mask&bannerBitCodex != 0 {
 		return infoByKind(KindCodex)
 	}
-	if bytes.Contains(lower, litGemini) && (bytes.Contains(lower, litGeminiCLI) || bytes.Contains(lower, litGoogleGemini)) {
+	if mask&bannerBitGemini != 0 {
 		return infoByKind(KindGemini)
 	}
-	if bytes.Contains(lower, litOpenCodeSpace) && bytes.Contains(lower, litCtrlPlus) {
+	if mask&(bannerBitOpenCodeSpace|bannerBitCtrlPlus) == (bannerBitOpenCodeSpace | bannerBitCtrlPlus) {
 		return infoByKind(KindOpenCode)
 	}
-	if bytes.Contains(lower, litAider) && (bytes.Contains(lower, litAiderV) || bytes.Contains(lower, litAiderChat)) {
+	if mask&bannerBitAider != 0 {
 		return infoByKind(KindAider)
 	}
-	if bytes.Contains(lower, litGoose) && (bytes.Contains(lower, litStartingGoose) || bytes.Contains(lower, litGooseSession)) {
+	if mask&bannerBitGoose != 0 {
 		return infoByKind(KindGoose)
 	}
 	return Info{}, false
@@ -358,12 +363,15 @@ func isShellTitle(title string) bool {
 }
 
 func isSpinnerRune(r rune) bool {
+	if r < 0x2500 {
+		return false
+	}
 	// Braille spinner block U+2800..U+28FF plus Claude/Codex asterisk/star spinners.
 	if r >= 0x2800 && r <= 0x28ff {
 		return true
 	}
 	switch r {
-	case '✢', '✶', '✻', '✽', '⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏', '◐', '◓', '◑', '◒':
+	case '✢', '✶', '✻', '✽', '◐', '◓', '◑', '◒':
 		return true
 	}
 	return false

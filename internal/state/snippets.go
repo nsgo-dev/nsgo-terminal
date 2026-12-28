@@ -134,17 +134,22 @@ func (s *Store) SendInputToActiveOrBroadcast(text string) int {
 	}
 	if win.Broadcast && win.Layout != nil {
 		sent := 0
-		for _, layer := range win.Layout.AllLayers() {
-			if layer.Tree == nil {
-				continue
+		payload := []byte(text)
+		sendTo := func(bid string) bool {
+			blk := s.Blocks[bid]
+			if blk == nil || blk.ReadOnly || blk.Terminal == nil {
+				return true
 			}
-			for _, bid := range layer.Tree.BlockOrder() {
-				blk := s.Blocks[bid]
-				if blk == nil || blk.ReadOnly || blk.Terminal == nil {
-					continue
-				}
-				blk.Terminal.Send([]byte(text))
-				sent++
+			blk.Terminal.Send(payload)
+			sent++
+			return true
+		}
+		if win.Layout.Tiled != nil && win.Layout.Tiled.Tree != nil {
+			win.Layout.Tiled.Tree.ForEachBlock(sendTo)
+		}
+		for _, layer := range win.Layout.Floating {
+			if layer.Tree != nil {
+				layer.Tree.ForEachBlock(sendTo)
 			}
 		}
 		return sent

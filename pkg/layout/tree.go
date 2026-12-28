@@ -134,18 +134,24 @@ func (t *Tree) Split(targetBlockID string, dir Direction, newBlockID string) err
 	if newBlockID == "" {
 		return ErrInvalidBlockID
 	}
-	if t.Contains(newBlockID) {
+	var target *Node
+	var targetRect Rect
+	var dup bool
+	if dir == DirAuto {
+		findSplitTargetWithRect(t.Root, targetBlockID, newBlockID, Rect{X: 0, Y: 0, W: 1, H: 1}, &target, &targetRect, &dup)
+	} else {
+		findSplitTarget(t.Root, targetBlockID, newBlockID, &target, &dup)
+	}
+	if dup {
 		return ErrDuplicateBlock
 	}
-	target := t.findLeaf(t.Root, targetBlockID)
 	if target == nil {
 		return ErrBlockNotFound
 	}
 
 	resolvedDir := dir
 	if dir == DirAuto {
-		r, ok := findLeafRect(t.Root, targetBlockID, Rect{X: 0, Y: 0, W: 1, H: 1})
-		if !ok || r.W+geomEps >= r.H {
+		if targetRect.W+geomEps >= targetRect.H {
 			resolvedDir = DirRight
 		} else {
 			resolvedDir = DirDown
@@ -471,33 +477,81 @@ func splitRect(r Rect, axis Axis, ratio float64) (Rect, Rect) {
 		Rect{X: r.X + w1, Y: r.Y, W: r.W - w1, H: r.H}
 }
 
+func findSplitTarget(n *Node, targetID, newID string, target **Node, dup *bool) {
+	if n == nil || *dup {
+		return
+	}
+	if n.IsLeaf() {
+		if n.BlockID == newID {
+			*dup = true
+		}
+		if n.BlockID == targetID {
+			*target = n
+		}
+		return
+	}
+	findSplitTarget(n.First, targetID, newID, target, dup)
+	findSplitTarget(n.Second, targetID, newID, target, dup)
+}
+
+func findSplitTargetWithRect(n *Node, targetID, newID string, r Rect, target **Node, targetRect *Rect, dup *bool) {
+	if n == nil || *dup {
+		return
+	}
+	if n.IsLeaf() {
+		if n.BlockID == newID {
+			*dup = true
+		}
+		if n.BlockID == targetID {
+			*target = n
+			*targetRect = r
+		}
+		return
+	}
+	r1, r2 := splitRect(r, n.Axis, clampRatio(n.Ratio))
+	findSplitTargetWithRect(n.First, targetID, newID, r1, target, targetRect, dup)
+	findSplitTargetWithRect(n.Second, targetID, newID, r2, target, targetRect, dup)
+}
+
+func countNodes(n *Node) int {
+	if n == nil {
+		return 0
+	}
+	if n.IsLeaf() {
+		return 1
+	}
+	return 1 + countNodes(n.First) + countNodes(n.Second)
+}
+
 // ToView converts the tree into a protocol.LayoutNodeView with computed normalized rects on every node.
 func (t *Tree) ToView() *protocol.LayoutNodeView {
 	if t.Root == nil {
 		return nil
 	}
-	return toNodeView(t.Root, Rect{X: 0, Y: 0, W: 1, H: 1})
+	arena := make([]protocol.LayoutNodeView, countNodes(t.Root))
+	idx := 0
+	return toNodeViewArena(t.Root, Rect{X: 0, Y: 0, W: 1, H: 1}, arena, &idx)
 }
 
-func toNodeView(n *Node, r Rect) *protocol.LayoutNodeView {
+func toNodeViewArena(n *Node, r Rect, arena []protocol.LayoutNodeView, idx *int) *protocol.LayoutNodeView {
 	if n == nil {
 		return nil
 	}
+	v := &arena[*idx]
+	*idx++
 	if n.IsLeaf() {
-		return &protocol.LayoutNodeView{
-			Rect:    r.ToArray(),
-			BlockID: n.BlockID,
-		}
+		v.Rect = r.ToArray()
+		v.BlockID = n.BlockID
+		return v
 	}
 	ratio := clampRatio(n.Ratio)
 	r1, r2 := splitRect(r, n.Axis, ratio)
-	return &protocol.LayoutNodeView{
-		Rect:   r.ToArray(),
-		Axis:   string(n.Axis),
-		Ratio:  ratio,
-		First:  toNodeView(n.First, r1),
-		Second: toNodeView(n.Second, r2),
-	}
+	v.Rect = r.ToArray()
+	v.Axis = string(n.Axis)
+	v.Ratio = ratio
+	v.First = toNodeViewArena(n.First, r1, arena, idx)
+	v.Second = toNodeViewArena(n.Second, r2, arena, idx)
+	return v
 }
 
 type focusCandidate struct {
@@ -542,6 +596,25 @@ func (t *Tree) FocusDirection(fromID string, dir Direction) (string, bool) {
 func findBestFocus(n *Node, r Rect, fromID string, src Rect, srcCX, srcCY float64, dir Direction, best *focusCandidate, hasBest *bool) {
 	if n == nil {
 		return
+	}
+	// Prune entire subtrees whose bounding box cannot contain any leaf in direction dir.
+	switch dir {
+	case DirLeft:
+		if r.X >= src.X+geomEps {
+			return
+		}
+	case DirRight:
+		if r.X+r.W <= src.X+src.W-geomEps {
+			return
+		}
+	case DirUp:
+		if r.Y >= src.Y+geomEps {
+			return
+		}
+	case DirDown:
+		if r.Y+r.H <= src.Y+src.H-geomEps {
+			return
+		}
 	}
 	if !n.IsLeaf() {
 		r1, r2 := splitRect(r, n.Axis, clampRatio(n.Ratio))

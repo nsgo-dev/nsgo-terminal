@@ -481,6 +481,10 @@ func (r *wsBinaryStreamReader) Read(p []byte) (int, error) {
 	}
 	n := copy(p, r.buf[r.offset:])
 	r.offset += n
+	if r.offset >= len(r.buf) {
+		r.buf = nil
+		r.offset = 0
+	}
 	return n, nil
 }
 

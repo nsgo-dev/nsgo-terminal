@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"math/bits"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -107,7 +108,6 @@ type TerminalBlock struct {
 	promptQueue         []protocol.QueuedPrompt
 	promptSeq           uint64
 
-	oscMu     sync.Mutex
 	oscParser *osc.Parser
 	detector  *agent.Detector
 
@@ -569,6 +569,31 @@ func (b *TerminalBlock) ScrollbackTail(maxLines, maxBytes int) string {
 	return scrollbackTailFromText(b.term.Text(), maxLines, maxBytes)
 }
 
+func lastIndexNLString(s string) int {
+	const (
+		lo8 = 0x0101010101010101
+		hi8 = 0x8080808080808080
+		nl8 = 0x0a0a0a0a0a0a0a0a
+	)
+	i := len(s)
+	for i >= 8 {
+		i -= 8
+		w := uint64(s[i]) | uint64(s[i+1])<<8 | uint64(s[i+2])<<16 | uint64(s[i+3])<<24 |
+			uint64(s[i+4])<<32 | uint64(s[i+5])<<40 | uint64(s[i+6])<<48 | uint64(s[i+7])<<56
+		x := w ^ nl8
+		if z := (x - lo8) & ^x & hi8; z != 0 {
+			return i + 7 - (bits.LeadingZeros64(z) >> 3)
+		}
+	}
+	for i > 0 {
+		i--
+		if s[i] == '\n' {
+			return i
+		}
+	}
+	return -1
+}
+
 func scrollbackTailFromText(raw string, maxLines, maxBytes int) string {
 	if raw == "" {
 		return ""
@@ -577,14 +602,18 @@ func scrollbackTailFromText(raw string, maxLines, maxBytes int) string {
 	spans := stackSpans[:0]
 	totalBytes := 0
 	skippingBlank := true
+	modified := false
 	cur := len(raw)
 
 	for {
-		nl := strings.LastIndexByte(raw[:cur], '\n')
+		nl := lastIndexNLString(raw[:cur])
 		start := nl + 1
 		end := cur
 		if end < len(raw) && end > start && raw[end-1] == '\r' {
 			end--
+			if !skippingBlank {
+				modified = true
+			}
 		}
 		if skippingBlank {
 			if strings.TrimSpace(raw[start:end]) == "" {
@@ -614,7 +643,9 @@ func scrollbackTailFromText(raw string, maxLines, maxBytes int) string {
 		return ""
 	}
 	var out string
-	if len(spans) == 1 {
+	if !modified {
+		out = raw[spans[len(spans)-1][0]:spans[0][1]]
+	} else if len(spans) == 1 {
 		out = raw[spans[0][0]:spans[0][1]]
 	} else {
 		var sb strings.Builder
@@ -707,12 +738,10 @@ func (b *TerminalBlock) handleExit(code int) {
 
 // FeedOSC feeds raw or mirrored terminal byte chunks into the block's OSC parser.
 func (b *TerminalBlock) FeedOSC(data []byte) {
-	if len(data) == 0 {
+	if len(data) == 0 || b.oscParser == nil {
 		return
 	}
-	b.oscMu.Lock()
 	b.oscParser.Feed(data)
-	b.oscMu.Unlock()
 }
 
 func (b *TerminalBlock) runMonitor() {
@@ -1011,16 +1040,21 @@ func sliceLines(text string, rows int, scrollback bool, maxLines int, trim bool)
 		}
 		totalBytes := 0
 		skippingEmpty := trim
+		modified := false
 		cur := len(text)
 
 		for len(spans) < limit {
-			nl := strings.LastIndexByte(text[:cur], '\n')
+			nl := lastIndexNLString(text[:cur])
 			start := nl + 1
 			end := cur
 			if end < len(text) && end > start && text[end-1] == '\r' {
 				end--
+				if len(spans) > 0 {
+					modified = true
+				}
 			}
 			if trim {
+				origEnd := end
 				for end > start && (text[end-1] == ' ' || text[end-1] == '\t') {
 					end--
 				}
@@ -1033,6 +1067,8 @@ func sliceLines(text string, rows int, scrollback bool, maxLines int, trim bool)
 						continue
 					}
 					skippingEmpty = false
+				} else if end != origEnd && len(spans) > 0 {
+					modified = true
 				}
 			}
 			if len(spans) > 0 {
@@ -1047,6 +1083,9 @@ func sliceLines(text string, rows int, scrollback bool, maxLines int, trim bool)
 		}
 		if len(spans) == 0 {
 			return ""
+		}
+		if !modified {
+			return text[spans[len(spans)-1][0]:spans[0][1]]
 		}
 		if len(spans) == 1 {
 			return text[spans[0][0]:spans[0][1]]
@@ -1075,7 +1114,7 @@ func sliceLines(text string, rows int, scrollback bool, maxLines int, trim bool)
 	cur := len(text)
 	lastLineEnd := -1
 	for {
-		nl := strings.LastIndexByte(text[:cur], '\n')
+		nl := lastIndexNLString(text[:cur])
 		start := nl + 1
 		end := cur
 		if end < len(text) && end > start && text[end-1] == '\r' {
@@ -1180,9 +1219,9 @@ func (b *TerminalBlock) ServeMirror(ctx context.Context, conn client.DataConn, c
 	}()
 
 	sentCols, sentRows := 0, 0
+	var resizeBuf [96]byte
 	sendResize := func(cols, rows int) error {
-		var buf [96]byte
-		payload := protocol.AppendResizePayload(buf[:0], protocol.ResizePayload{
+		payload := protocol.AppendResizePayload(resizeBuf[:0], protocol.ResizePayload{
 			Cols: cols,
 			Rows: rows,
 		})
@@ -1629,6 +1668,57 @@ func searchTerminalText(text, query string, useRegex, caseSensitive bool, limit 
 		asciiFold = isASCIIString(needle)
 	}
 
+	// Whole-text SIMD/SWAR jumping fast path for non-empty plain ASCII searches.
+	if re == nil && len(needle) > 0 && (caseSensitive || asciiFold) {
+		matches := make([]map[string]any, 0, min(limit, 32))
+		if strings.IndexByte(needle, '\n') >= 0 {
+			return matches, 0, nil
+		}
+		total := 0
+		lineNum := 1
+		pos := 0
+		for pos <= len(text) {
+			var rel int
+			if caseSensitive {
+				rel = strings.Index(text[pos:], needle)
+			} else {
+				rel = indexFoldASCIISWAR(text[pos:], needle)
+			}
+			if rel < 0 {
+				break
+			}
+			matchIdx := pos + rel
+			nlBefore := lastIndexNLString(text[pos:matchIdx])
+			var lineStart int
+			if nlBefore >= 0 {
+				lineStart = pos + nlBefore + 1
+				lineNum += strings.Count(text[pos:lineStart], "\n")
+			} else {
+				lineStart = pos
+			}
+			nlAfter := strings.IndexByte(text[matchIdx+len(needle):], '\n')
+			var lineEnd int
+			if nlAfter >= 0 {
+				lineEnd = matchIdx + len(needle) + nlAfter
+			} else {
+				lineEnd = len(text)
+			}
+			total++
+			if len(matches) < limit {
+				matches = append(matches, map[string]any{
+					"line": lineNum,
+					"text": strings.TrimRight(text[lineStart:lineEnd], "\r "),
+				})
+			}
+			if nlAfter < 0 {
+				break
+			}
+			pos = lineEnd + 1
+			lineNum++
+		}
+		return matches, total, nil
+	}
+
 	matches := make([]map[string]any, 0, min(limit, 32))
 	total := 0
 	lineNum := 1
@@ -1647,7 +1737,7 @@ func searchTerminalText(text, query string, useRegex, caseSensitive bool, limit 
 		case caseSensitive:
 			matched = strings.Contains(line, needle)
 		case asciiFold:
-			matched = containsFoldASCII(line, needle)
+			matched = indexFoldASCIISWAR(line, needle) >= 0
 		default:
 			matched = strings.Contains(strings.ToLower(line), needle)
 		}
@@ -1685,15 +1775,15 @@ func lowerASCIIByte(b byte) byte {
 	return b
 }
 
-// containsFoldASCII reports whether s contains lowerNeedle (which must be lowercase ASCII)
-// using ASCII case folding without allocating.
-func containsFoldASCII(s, lowerNeedle string) bool {
+// indexFoldASCIISWAR finds the first index of lowerNeedle (which must be non-empty lowercase ASCII)
+// in s using ASCII case folding and 8-byte SWAR scanning without allocating.
+func indexFoldASCIISWAR(s, lowerNeedle string) int {
 	nLen := len(lowerNeedle)
 	if nLen == 0 {
-		return true
+		return 0
 	}
 	if nLen > len(s) {
-		return false
+		return -1
 	}
 	b0 := lowerNeedle[0]
 	last := len(s) - nLen
@@ -1702,7 +1792,7 @@ func containsFoldASCII(s, lowerNeedle string) bool {
 		for i := 0; i <= last; {
 			off := strings.IndexByte(s[i:last+1], b0)
 			if off < 0 {
-				return false
+				return -1
 			}
 			pos := i + off
 			matched := true
@@ -1713,30 +1803,108 @@ func containsFoldASCII(s, lowerNeedle string) bool {
 				}
 			}
 			if matched {
-				return true
+				return pos
 			}
 			i = pos + 1
 		}
-		return false
+		return -1
 	}
+
+	const (
+		lo8     = 0x0101010101010101
+		hi8     = 0x8080808080808080
+		caseBit = 0x2020202020202020
+	)
+	pat := uint64(b0) * lo8
 	upper0 := b0 - ('a' - 'A')
-	for i := 0; i <= last; i++ {
-		c := s[i]
-		if c != b0 && c != upper0 {
+	limit := last + 1
+	for i := 0; i < limit; {
+		if i+8 <= limit {
+			w := uint64(s[i]) | uint64(s[i+1])<<8 | uint64(s[i+2])<<16 | uint64(s[i+3])<<24 |
+				uint64(s[i+4])<<32 | uint64(s[i+5])<<40 | uint64(s[i+6])<<48 | uint64(s[i+7])<<56
+			x := (w | caseBit) ^ pat
+			z := (x - lo8) & ^x & hi8
+			if z == 0 {
+				i += 8
+				continue
+			}
+			for z != 0 {
+				pos := i + (bits.TrailingZeros64(z) >> 3)
+				matched := true
+				for j := 1; j < nLen; j++ {
+					if lowerASCIIByte(s[pos+j]) != lowerNeedle[j] {
+						matched = false
+						break
+					}
+				}
+				if matched {
+					return pos
+				}
+				z &= z - 1
+			}
+			i += 8
 			continue
 		}
-		matched := true
-		for j := 1; j < nLen; j++ {
-			if lowerASCIIByte(s[i+j]) != lowerNeedle[j] {
-				matched = false
-				break
+		c := s[i]
+		if c == b0 || c == upper0 {
+			matched := true
+			for j := 1; j < nLen; j++ {
+				if lowerASCIIByte(s[i+j]) != lowerNeedle[j] {
+					matched = false
+					break
+				}
+			}
+			if matched {
+				return i
 			}
 		}
-		if matched {
-			return true
+		i++
+	}
+	return -1
+}
+
+// Pre-allocated read-only byte sequences for encodeKeyFallback so common keystrokes allocate zero bytes.
+var (
+	asciiSingleBytes [128][]byte
+	altASCIISeqs     [128][]byte
+	csiArrowSeqs     [8][6][]byte // [modCode-1][arrowIdx: A,B,C,D,H,F]
+	f1To4Seqs        [8][4][]byte // [modCode-1][P,Q,R,S]
+	csiTildeSeqs     [8][25][]byte
+	seqBacktab       = []byte{0x1b, '[', 'Z'}
+)
+
+func init() {
+	for i := 0; i < 128; i++ {
+		asciiSingleBytes[i] = []byte{byte(i)}
+		altASCIISeqs[i] = []byte{0x1b, byte(i)}
+	}
+	arrows := [6]byte{'A', 'B', 'C', 'D', 'H', 'F'}
+	for m := 1; m <= 8; m++ {
+		for idx, fin := range arrows {
+			if m == 1 {
+				csiArrowSeqs[m-1][idx] = []byte{0x1b, '[', fin}
+			} else {
+				csiArrowSeqs[m-1][idx] = []byte{0x1b, '[', '1', ';', byte('0' + m), fin}
+			}
+		}
+		fFinals := [4]byte{'P', 'Q', 'R', 'S'}
+		for idx, fin := range fFinals {
+			if m == 1 {
+				f1To4Seqs[m-1][idx] = []byte{0x1b, 'O', fin}
+			} else {
+				f1To4Seqs[m-1][idx] = []byte{0x1b, '[', '1', ';', byte('0' + m), fin}
+			}
+		}
+		for _, num := range []int{2, 3, 5, 6, 15, 17, 18, 19, 20, 21, 23, 24} {
+			p := append(make([]byte, 0, 8), 0x1b, '[')
+			p = strconv.AppendInt(p, int64(num), 10)
+			if m > 1 {
+				p = append(p, ';', byte('0'+m))
+			}
+			p = append(p, '~')
+			csiTildeSeqs[m-1][num] = p
 		}
 	}
-	return false
 }
 
 // encodeKeyFallback translates Weft named key specifications (e.g. "enter",
@@ -1747,8 +1915,11 @@ func encodeKeyFallback(name string) []byte {
 	if raw == "" {
 		return nil
 	}
-	if raw == "+" {
-		return []byte{'+'}
+	if len(raw) == 1 {
+		b := raw[0]
+		if b < utf8.RuneSelf {
+			return asciiSingleBytes[b]
+		}
 	}
 
 	var ctrl, alt, shift bool
@@ -1763,173 +1934,169 @@ func encodeKeyFallback(name string) []byte {
 
 	trimmedKey := strings.TrimSpace(key)
 	var lowBuf [16]byte
-	var low string
-	if len(trimmedKey) <= len(lowBuf) && isASCIIString(trimmedKey) {
+	low := trimmedKey
+	if len(trimmedKey) <= len(lowBuf) {
+		needsFold := false
+		nonASCII := false
 		for i := 0; i < len(trimmedKey); i++ {
-			lowBuf[i] = lowerASCIIByte(trimmedKey[i])
+			c := trimmedKey[i]
+			if c >= utf8.RuneSelf {
+				nonASCII = true
+				break
+			}
+			if c >= 'A' && c <= 'Z' {
+				needsFold = true
+			}
 		}
-		low = string(lowBuf[:len(trimmedKey)])
+		if nonASCII {
+			low = strings.ToLower(trimmedKey)
+		} else if needsFold {
+			for i := 0; i < len(trimmedKey); i++ {
+				lowBuf[i] = lowerASCIIByte(trimmedKey[i])
+			}
+			low = string(lowBuf[:len(trimmedKey)])
+		}
 	} else {
 		low = strings.ToLower(trimmedKey)
 	}
 
-	modCode := 1
+	modIdx := 0
 	if shift {
-		modCode += 1
+		modIdx += 1
 	}
 	if alt {
-		modCode += 2
+		modIdx += 2
 	}
 	if ctrl {
-		modCode += 4
+		modIdx += 4
 	}
 
-	csiArrow := func(final byte) []byte {
-		if modCode > 1 {
-			return []byte{0x1b, '[', '1', ';', byte('0' + modCode), final}
-		}
-		return []byte{0x1b, '[', final}
-	}
-	csiTilde := func(num int) []byte {
-		var buf [12]byte
-		p := append(buf[:0], 0x1b, '[')
-		p = strconv.AppendInt(p, int64(num), 10)
-		if modCode > 1 {
-			p = append(p, ';', byte('0'+modCode))
-		}
-		p = append(p, '~')
-		out := make([]byte, len(p))
-		copy(out, p)
-		return out
-	}
-
-	var seq []byte
+	var singleByte byte
+	hasSingle := false
 	switch low {
 	case "enter", "return", "ret", "cr":
-		seq = []byte{'\r'}
+		singleByte, hasSingle = '\r', true
 	case "escape", "esc":
-		seq = []byte{0x1b}
+		singleByte, hasSingle = 0x1b, true
 	case "tab":
 		if shift {
-			return []byte{0x1b, '[', 'Z'}
+			return seqBacktab
 		}
-		seq = []byte{'\t'}
+		singleByte, hasSingle = '\t', true
 	case "backtab":
-		return []byte{0x1b, '[', 'Z'}
+		return seqBacktab
 	case "backspace", "bs":
 		if ctrl {
-			seq = []byte{0x08}
+			singleByte, hasSingle = 0x08, true
 		} else {
-			seq = []byte{0x7f}
+			singleByte, hasSingle = 0x7f, true
 		}
 	case "space", "spc":
 		if ctrl {
-			seq = []byte{0x00}
+			singleByte, hasSingle = 0x00, true
 		} else {
-			seq = []byte{' '}
+			singleByte, hasSingle = ' ', true
 		}
 	case "delete", "del":
-		return csiTilde(3)
+		return csiTildeSeqs[modIdx][3]
 	case "insert", "ins":
-		return csiTilde(2)
+		return csiTildeSeqs[modIdx][2]
 	case "up", "arrowup":
-		return csiArrow('A')
+		return csiArrowSeqs[modIdx][0]
 	case "down", "arrowdown":
-		return csiArrow('B')
+		return csiArrowSeqs[modIdx][1]
 	case "right", "arrowright":
-		return csiArrow('C')
+		return csiArrowSeqs[modIdx][2]
 	case "left", "arrowleft":
-		return csiArrow('D')
+		return csiArrowSeqs[modIdx][3]
 	case "home":
-		return csiArrow('H')
+		return csiArrowSeqs[modIdx][4]
 	case "end":
-		return csiArrow('F')
+		return csiArrowSeqs[modIdx][5]
 	case "pageup", "pgup", "page_up", "page-up":
-		return csiTilde(5)
+		return csiTildeSeqs[modIdx][5]
 	case "pagedown", "pgdn", "pgdown", "page_down", "page-down":
-		return csiTilde(6)
+		return csiTildeSeqs[modIdx][6]
 	case "f1":
-		if modCode > 1 {
-			return []byte{0x1b, '[', '1', ';', byte('0' + modCode), 'P'}
-		}
-		return []byte{0x1b, 'O', 'P'}
+		return f1To4Seqs[modIdx][0]
 	case "f2":
-		if modCode > 1 {
-			return []byte{0x1b, '[', '1', ';', byte('0' + modCode), 'Q'}
-		}
-		return []byte{0x1b, 'O', 'Q'}
+		return f1To4Seqs[modIdx][1]
 	case "f3":
-		if modCode > 1 {
-			return []byte{0x1b, '[', '1', ';', byte('0' + modCode), 'R'}
-		}
-		return []byte{0x1b, 'O', 'R'}
+		return f1To4Seqs[modIdx][2]
 	case "f4":
-		if modCode > 1 {
-			return []byte{0x1b, '[', '1', ';', byte('0' + modCode), 'S'}
-		}
-		return []byte{0x1b, 'O', 'S'}
+		return f1To4Seqs[modIdx][3]
 	case "f5":
-		return csiTilde(15)
+		return csiTildeSeqs[modIdx][15]
 	case "f6":
-		return csiTilde(17)
+		return csiTildeSeqs[modIdx][17]
 	case "f7":
-		return csiTilde(18)
+		return csiTildeSeqs[modIdx][18]
 	case "f8":
-		return csiTilde(19)
+		return csiTildeSeqs[modIdx][19]
 	case "f9":
-		return csiTilde(20)
+		return csiTildeSeqs[modIdx][20]
 	case "f10":
-		return csiTilde(21)
+		return csiTildeSeqs[modIdx][21]
 	case "f11":
-		return csiTilde(23)
+		return csiTildeSeqs[modIdx][23]
 	case "f12":
-		return csiTilde(24)
+		return csiTildeSeqs[modIdx][24]
 	default:
+		if len(key) == 1 && key[0] < utf8.RuneSelf {
+			b := key[0]
+			if ctrl {
+				lb := lowerASCIIByte(b)
+				switch {
+				case lb >= 'a' && lb <= 'z':
+					singleByte, hasSingle = (lb-'a')+1, true
+				case lb == '@' || lb == ' ':
+					singleByte, hasSingle = 0x00, true
+				case lb == '[':
+					singleByte, hasSingle = 0x1b, true
+				case lb == '\\':
+					singleByte, hasSingle = 0x1c, true
+				case lb == ']':
+					singleByte, hasSingle = 0x1d, true
+				case lb == '^' || lb == '6':
+					singleByte, hasSingle = 0x1e, true
+				case lb == '_' || lb == '/':
+					singleByte, hasSingle = 0x1f, true
+				default:
+					singleByte, hasSingle = b, true
+				}
+			} else {
+				if shift && b >= 'a' && b <= 'z' {
+					b -= 'a' - 'A'
+				}
+				singleByte, hasSingle = b, true
+			}
+			break
+		}
 		r, sz := utf8.DecodeRuneInString(key)
 		if sz == 0 || sz != len(key) {
 			return nil
 		}
-		if ctrl {
-			lr := unicode.ToLower(r)
-			switch {
-			case lr >= 'a' && lr <= 'z':
-				seq = []byte{byte(lr-'a') + 1}
-			case lr == '@' || lr == ' ':
-				seq = []byte{0x00}
-			case lr == '[':
-				seq = []byte{0x1b}
-			case lr == '\\':
-				seq = []byte{0x1c}
-			case lr == ']':
-				seq = []byte{0x1d}
-			case lr == '^' || lr == '6':
-				seq = []byte{0x1e}
-			case lr == '_' || lr == '/':
-				seq = []byte{0x1f}
-			default:
-				seq = utf8.AppendRune(nil, r)
-			}
-		} else {
-			if shift && unicode.IsLetter(r) {
-				r = unicode.ToUpper(r)
-			}
-			if r < utf8.RuneSelf {
-				if alt {
-					return []byte{0x1b, byte(r)}
-				}
-				return []byte{byte(r)}
-			}
-			seq = utf8.AppendRune(nil, r)
+		if !ctrl && shift && unicode.IsLetter(r) {
+			r = unicode.ToUpper(r)
 		}
+		if alt {
+			var out [8]byte
+			p := append(out[:0], 0x1b)
+			p = utf8.AppendRune(p, r)
+			res := make([]byte, len(p))
+			copy(res, p)
+			return res
+		}
+		return utf8.AppendRune(nil, r)
 	}
 
-	if alt && len(seq) > 0 {
-		out := make([]byte, 0, len(seq)+1)
-		out = append(out, 0x1b)
-		out = append(out, seq...)
-		return out
+	if hasSingle {
+		if alt {
+			return altASCIISeqs[singleByte]
+		}
+		return asciiSingleBytes[singleByte]
 	}
-	return seq
+	return nil
 }
 
 func parseKeyModifiers(prefix string, ctrl, alt, shift *bool) {

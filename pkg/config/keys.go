@@ -116,30 +116,38 @@ var keyAliases = map[string]string{
 	"bracketright": "]",
 }
 
-// shiftedSymbols maps shifted US-layout punctuation characters to their
-// unshifted base key, implicitly adding the "shift" modifier.
-var shiftedSymbols = map[string]string{
-	"|":  "\\",
-	"~":  "`",
-	"!":  "1",
-	"@":  "2",
-	"#":  "3",
-	"$":  "4",
-	"%":  "5",
-	"^":  "6",
-	"&":  "7",
-	"*":  "8",
-	"(":  "9",
-	")":  "0",
-	"_":  "-",
-	"{":  "[",
-	"}":  "]",
-	":":  ";",
-	"\"": "'",
-	"<":  ",",
-	">":  ".",
-	"?":  "/",
+// shiftedSymbolTable maps shifted US-layout ASCII punctuation characters to their
+// unshifted base key, implicitly adding the "shift" modifier, without map lookup overhead.
+var shiftedSymbolTable = [128]byte{
+	'|': '\\',
+	'~': '`',
+	'!': '1',
+	'@': '2',
+	'#': '3',
+	'$': '4',
+	'%': '5',
+	'^': '6',
+	'&': '7',
+	'*': '8',
+	'(': '9',
+	')': '0',
+	'_': '-',
+	'{': '[',
+	'}': ']',
+	':': ';',
+	'"': '\'',
+	'<': ',',
+	'>': '.',
+	'?': '/',
 }
+
+var singleASCIIKeyStrings = func() [128]string {
+	var t [128]string
+	for i := 0; i < 128; i++ {
+		t[i] = string(byte(i))
+	}
+	return t
+}()
 
 // FormatStrokeDisplay formats a canonical stroke for display in `weft keymap`
 // and Key Sequence Hints HUDs.
@@ -288,6 +296,17 @@ func needsLower(s string) bool {
 // "mod+t", "esc", "|") into canonical modifier order ("ctrl", "alt", "shift",
 // "cmd") plus canonical key name.
 func NormalizeStrokeWith(raw string, apple bool) (string, error) {
+	// Ultra-fast path for single canonical lowercase alphanumeric keys ("a".."z", "0".."9").
+	if len(raw) == 1 {
+		b := raw[0]
+		if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') {
+			return raw, nil
+		}
+		if b < 128 && shiftedSymbolTable[b] != 0 {
+			return "shift+" + singleASCIIKeyStrings[shiftedSymbolTable[b]], nil
+		}
+	}
+
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return "", fmt.Errorf("empty key stroke")
@@ -370,10 +389,18 @@ func NormalizeStrokeWith(raw string, apple bool) (string, error) {
 	}
 
 	// Check shifted punctuation before lowercasing so symbols map accurately.
-	if unshifted, ok := shiftedSymbols[keyToken]; ok {
-		mods |= modBitShift
-		keyToken = unshifted
-		canonical = false
+	if len(keyToken) == 1 {
+		b := keyToken[0]
+		if b < 128 && shiftedSymbolTable[b] != 0 {
+			mods |= modBitShift
+			keyToken = singleASCIIKeyStrings[shiftedSymbolTable[b]]
+			canonical = false
+		} else if b >= 'A' && b <= 'Z' {
+			keyToken = singleASCIIKeyStrings[b+('a'-'A')]
+			canonical = false
+		} else if b <= 0x20 || b >= 0x7f {
+			return "", fmt.Errorf("invalid key %q in stroke %q", keyToken, raw)
+		}
 	} else {
 		if needsLower(keyToken) {
 			keyToken = strings.ToLower(keyToken)
@@ -383,14 +410,13 @@ func NormalizeStrokeWith(raw string, apple bool) (string, error) {
 			keyToken = alias
 			canonical = false
 		}
-	}
-
-	// Reject bare modifier names used as the key itself.
-	if _, isMod := normalizeModifierBit(keyToken, apple); isMod {
-		return "", fmt.Errorf("modifier %q cannot be used without a key in stroke %q", keyToken, raw)
-	}
-	if !isValidCanonicalKey(keyToken) {
-		return "", fmt.Errorf("invalid key %q in stroke %q", keyToken, raw)
+		// Reject bare modifier names used as the key itself.
+		if _, isMod := normalizeModifierBit(keyToken, apple); isMod {
+			return "", fmt.Errorf("modifier %q cannot be used without a key in stroke %q", keyToken, raw)
+		}
+		if !isValidCanonicalKey(keyToken) {
+			return "", fmt.Errorf("invalid key %q in stroke %q", keyToken, raw)
+		}
 	}
 
 	if canonical {

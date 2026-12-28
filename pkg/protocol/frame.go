@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"bufio"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -53,6 +54,12 @@ var frameWritePool = sync.Pool{
 	},
 }
 
+var frameHeaderPool = sync.Pool{
+	New: func() any {
+		return new([FrameHeaderSize]byte)
+	},
+}
+
 // WriteFrame writes a length-prefixed binary frame:
 // [1 byte frameType][4 bytes big-endian uint32 length][payload].
 func WriteFrame(w io.Writer, typ byte, payload []byte) error {
@@ -71,13 +78,15 @@ func WriteFrame(w io.Writer, typ byte, payload []byte) error {
 		return err
 	}
 
-	var header [FrameHeaderSize]byte
-	header[0] = typ
-	binary.BigEndian.PutUint32(header[1:FrameHeaderSize], uint32(len(payload)))
-	if _, err := w.Write(header[:]); err != nil {
+	hp := frameHeaderPool.Get().(*[FrameHeaderSize]byte)
+	hp[0] = typ
+	binary.BigEndian.PutUint32(hp[1:FrameHeaderSize], uint32(len(payload)))
+	_, err := w.Write(hp[:])
+	frameHeaderPool.Put(hp)
+	if err != nil {
 		return err
 	}
-	_, err := w.Write(payload)
+	_, err = w.Write(payload)
 	return err
 }
 
@@ -91,12 +100,30 @@ func ReadFrame(r io.Reader) (byte, []byte, error) {
 // When the payload fits within len(dst), it reads directly into dst[:length]
 // without allocating; otherwise it allocates a new payload slice.
 func ReadFrameInto(r io.Reader, dst []byte) (byte, []byte, error) {
-	var header [FrameHeaderSize]byte
-	if _, err := io.ReadFull(r, header[:]); err != nil {
-		return 0, nil, err
+	var typ byte
+	var length uint32
+	if br, ok := r.(*bufio.Reader); ok {
+		hdr, err := br.Peek(FrameHeaderSize)
+		if err != nil {
+			if errors.Is(err, io.EOF) && len(hdr) > 0 {
+				return 0, nil, io.ErrUnexpectedEOF
+			}
+			return 0, nil, err
+		}
+		typ = hdr[0]
+		length = binary.BigEndian.Uint32(hdr[1:FrameHeaderSize])
+		_, _ = br.Discard(FrameHeaderSize)
+	} else {
+		hp := frameHeaderPool.Get().(*[FrameHeaderSize]byte)
+		_, err := io.ReadFull(r, hp[:])
+		if err != nil {
+			frameHeaderPool.Put(hp)
+			return 0, nil, err
+		}
+		typ = hp[0]
+		length = binary.BigEndian.Uint32(hp[1:FrameHeaderSize])
+		frameHeaderPool.Put(hp)
 	}
-	typ := header[0]
-	length := binary.BigEndian.Uint32(header[1:FrameHeaderSize])
 	if length > MaxFrameSize {
 		return 0, nil, ErrFrameTooLarge
 	}
