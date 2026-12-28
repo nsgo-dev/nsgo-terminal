@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/cloudflare/ahocorasick"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
 )
 
@@ -46,6 +47,7 @@ type Detector struct {
 	// Lightweight streaming ANSI stripper state for FeedOutput.
 	ansiState uint8
 	recentBuf []byte
+	lowerBuf  []byte
 }
 
 // NewDetector creates a Detector that invokes onChange whenever the derived
@@ -529,7 +531,8 @@ func (d *Detector) FeedOutput(raw []byte) {
 			d.mu.Unlock()
 			return
 		}
-		if info, ok := identifyFromRawBytes(d.recentBuf); ok {
+		d.lowerBuf = appendLowerASCIIBytes(d.lowerBuf, d.recentBuf)
+		if info, ok := infoFromBannerMask(matchBannerMaskLower(d.lowerBuf)); ok {
 			d.activeAgent = info
 			d.hasAgent = true
 		} else {
@@ -755,116 +758,34 @@ func (d *Detector) appendStrippedLocked(raw []byte) bool {
 	return appended
 }
 
-// acDFA is a compact, alphabet-compressed Aho-Corasick DFA that folds ASCII uppercase
-// to lowercase during transition lookup so multi-pattern detection runs in one zero-alloc pass.
-type acDFA struct {
-	charClass [256]uint8
-	stride    int
-	next      []uint16 // flat [numStates * stride] transition table
-	out       []uint16 // per-state bitmask of matched patterns
-}
-
 type acPattern struct {
 	lit string
 	bit uint16
 }
 
-func buildACDFA(patterns []acPattern) acDFA {
-	var d acDFA
-	nextClass := uint8(1)
-	for _, p := range patterns {
-		for i := 0; i < len(p.lit); i++ {
-			b := p.lit[i]
-			if d.charClass[b] == 0 {
-				d.charClass[b] = nextClass
-				if b >= 'a' && b <= 'z' {
-					d.charClass[b-('a'-'A')] = nextClass
-				}
-				nextClass++
-			}
-		}
+func buildACMatcher(patterns []acPattern) (*ahocorasick.Matcher, []uint16) {
+	dict := make([]string, len(patterns))
+	bits := make([]uint16, len(patterns))
+	for i, p := range patterns {
+		dict[i] = p.lit
+		bits[i] = p.bit
 	}
-	stride := int(nextClass)
-	d.stride = stride
-
-	// Build trie.
-	trie := [][]int{make([]int, stride)}
-	out := []uint16{0}
-	for _, p := range patterns {
-		cur := 0
-		for i := 0; i < len(p.lit); i++ {
-			c := int(d.charClass[p.lit[i]])
-			nxt := trie[cur][c]
-			if nxt == 0 {
-				nxt = len(trie)
-				trie[cur][c] = nxt
-				trie = append(trie, make([]int, stride))
-				out = append(out, 0)
-			}
-			cur = nxt
-		}
-		out[cur] |= p.bit
-	}
-
-	// Build Aho-Corasick failure links and complete DFA transitions via BFS.
-	fail := make([]int, len(trie))
-	queue := make([]int, 0, len(trie))
-	for c := 0; c < stride; c++ {
-		if nxt := trie[0][c]; nxt != 0 {
-			queue = append(queue, nxt)
-		}
-	}
-	for head := 0; head < len(queue); head++ {
-		u := queue[head]
-		f := fail[u]
-		out[u] |= out[f]
-		for c := 0; c < stride; c++ {
-			if v := trie[u][c]; v != 0 {
-				fail[v] = trie[f][c]
-				queue = append(queue, v)
-			} else {
-				trie[u][c] = trie[f][c]
-			}
-		}
-	}
-
-	d.next = make([]uint16, len(trie)*stride)
-	for s, row := range trie {
-		base := s * stride
-		for c, nxt := range row {
-			d.next[base+c] = uint16(nxt)
-		}
-	}
-	d.out = out
-	return d
+	return ahocorasick.NewStringMatcher(dict), bits
 }
 
-func (d *acDFA) matchBytes(b []byte) uint16 {
-	var state uint16
-	var mask uint16
-	stride := d.stride
-	next := d.next
-	out := d.out
-	cls := &d.charClass
-	for _, c := range b {
-		state = next[int(state)*stride+int(cls[c])]
-		mask |= out[state]
+func appendLowerASCIIBytes(dst, src []byte) []byte {
+	if cap(dst) < len(src) {
+		dst = make([]byte, len(src))
+	} else {
+		dst = dst[:len(src)]
 	}
-	return mask
-}
-
-func (d *acDFA) matchString(s string) uint16 {
-	var state uint16
-	var mask uint16
-	stride := d.stride
-	next := d.next
-	out := d.out
-	cls := &d.charClass
-	for i := 0; i < len(s); i++ {
-		state = next[int(state)*stride+int(cls[s[i]])]
-		mask |= out[state]
+	for i, c := range src {
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		dst[i] = c
 	}
-	return mask
+	return dst
 }
 
 const (
@@ -885,7 +806,7 @@ const (
 )
 
 var (
-	bannerDFA = buildACDFA([]acPattern{
+	bannerMatcher, bannerBits = buildACMatcher([]acPattern{
 		{"claude code", bannerBitClaude},
 		{"welcome to claude", bannerBitClaude},
 		{"openai codex", bannerBitCodex},
@@ -900,7 +821,7 @@ var (
 		{"goose session", bannerBitGoose},
 	})
 
-	cueDFA = buildACDFA([]acPattern{
+	cueMatcher, cueBits = buildACMatcher([]acPattern{
 		{"allow once", cueBitBlocked},
 		{"allow for this session", cueBitBlocked},
 		{"yes, allow", cueBitBlocked},
@@ -949,6 +870,42 @@ var (
 	litPromptGTSp    = []byte("> ")
 )
 
+func matchBannerMaskLower(lower []byte) uint16 {
+	if len(lower) == 0 || !bannerMatcher.Contains(lower) {
+		return 0
+	}
+	var mask uint16
+	for _, idx := range bannerMatcher.MatchThreadSafe(lower) {
+		mask |= bannerBits[idx]
+	}
+	return mask
+}
+
+func matchBannerMaskString(s string) uint16 {
+	if len(s) == 0 {
+		return 0
+	}
+	var stack [2048]byte
+	var lower []byte
+	if len(s) <= len(stack) {
+		lower = toLowerASCIIBytes(stack[:], s)
+	} else {
+		lower = toLowerASCIIBytes(make([]byte, len(s)), s)
+	}
+	return matchBannerMaskLower(lower)
+}
+
+func matchCueMaskLower(lower []byte) uint16 {
+	if len(lower) == 0 || !cueMatcher.Contains(lower) {
+		return 0
+	}
+	var mask uint16
+	for _, idx := range cueMatcher.MatchThreadSafe(lower) {
+		mask |= cueBits[idx]
+	}
+	return mask
+}
+
 func lastIndexNLBytes(b []byte) int {
 	const (
 		lo8 = 0x0101010101010101
@@ -975,7 +932,7 @@ func lastIndexNLBytes(b []byte) int {
 }
 
 // classifyAgentOutputBytes inspects the most recent plain-text terminal tail for
-// high-precision approval, working, error, and turn-complete signals in one DFA pass.
+// high-precision approval, working, error, and turn-complete signals via Aho-Corasick.
 func classifyAgentOutputBytes(kind Kind, tail []byte, curState string) (string, string) {
 	// Scan from newest non-empty lines backwards (top 8 lines capture live footer/prompts).
 	var recent [8][]byte
@@ -996,35 +953,31 @@ func classifyAgentOutputBytes(kind Kind, tail []byte, curState string) (string, 
 		return "", ""
 	}
 
-	// Run single-pass Aho-Corasick DFA over newest lines up to 616 bytes (matching prior cap).
-	var state uint16
-	var mask uint16
-	stride := cueDFA.stride
-	next := cueDFA.next
-	out := cueDFA.out
-	cls := &cueDFA.charClass
-	rem := 616
-	for i := 0; i < recentCount && rem > 0; i++ {
+	// Fold newest lines up to 616 bytes (matching prior cap) with '\n' separators so
+	// patterns never match across line boundaries, then run Aho-Corasick matching.
+	var folded [616]byte
+	n := 0
+	for i := 0; i < recentCount && n < len(folded); i++ {
 		if i > 0 {
-			state = 0 // '\n' separator resets pattern match state
-			rem--
-			if rem == 0 {
+			folded[n] = '\n'
+			n++
+			if n >= len(folded) {
 				break
 			}
 		}
 		ln := recent[i]
-		if len(ln) > rem {
+		if rem := len(folded) - n; len(ln) > rem {
 			ln = ln[:rem]
 		}
-		rem -= len(ln)
 		for _, c := range ln {
-			state = next[int(state)*stride+int(cls[c])]
-			mask |= out[state]
-		}
-		if mask&cueBitBlocked != 0 {
-			return protocol.ProgramStateBlocked, "Approval needed"
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			folded[n] = c
+			n++
 		}
 	}
+	mask := matchCueMaskLower(folded[:n])
 
 	// 1. Blocked / waiting for explicit user approval (highest priority).
 	if mask&cueBitBlocked != 0 {

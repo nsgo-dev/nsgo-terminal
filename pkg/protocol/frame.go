@@ -3,12 +3,12 @@ package protocol
 import (
 	"bufio"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"strconv"
 	"sync"
+
+	segjson "github.com/segmentio/encoding/json"
 )
 
 // Stream subprotocol identifiers for Weft binary streams.
@@ -142,148 +142,36 @@ func ReadFrameInto(r io.Reader, dst []byte) (byte, []byte, error) {
 	return typ, payload, nil
 }
 
-// AppendResizePayload appends the JSON encoding of resize to dst without allocating.
+// AppendResizePayload appends the JSON encoding of resize to dst.
 func AppendResizePayload(dst []byte, resize ResizePayload) []byte {
-	dst = append(dst, `{"cols":`...)
-	dst = strconv.AppendInt(dst, int64(resize.Cols), 10)
-	dst = append(dst, `,"rows":`...)
-	dst = strconv.AppendInt(dst, int64(resize.Rows), 10)
-	if resize.CellW != 0 {
-		dst = append(dst, `,"cell_w":`...)
-		dst = strconv.AppendInt(dst, int64(resize.CellW), 10)
+	out, err := segjson.Append(dst, resize, 0)
+	if err != nil {
+		return dst
 	}
-	if resize.CellH != 0 {
-		dst = append(dst, `,"cell_h":`...)
-		dst = strconv.AppendInt(dst, int64(resize.CellH), 10)
-	}
-	dst = append(dst, '}')
-	return dst
+	return out
 }
 
 // WriteResizeFrame encodes a ResizePayload and writes it as a FrameResize frame.
 func WriteResizeFrame(w io.Writer, resize ResizePayload) error {
 	bp := frameWritePool.Get().(*[FrameHeaderSize + frameWriteInlineMax]byte)
-	p := AppendResizePayload(bp[FrameHeaderSize:FrameHeaderSize], resize)
+	p, err := segjson.Append(bp[FrameHeaderSize:FrameHeaderSize], resize, 0)
+	if err != nil {
+		frameWritePool.Put(bp)
+		return fmt.Errorf("protocol: marshal resize payload: %w", err)
+	}
 
 	bp[0] = FrameResize
 	binary.BigEndian.PutUint32(bp[1:FrameHeaderSize], uint32(len(p)))
-	_, err := w.Write(bp[:FrameHeaderSize+len(p)])
+	_, err = w.Write(bp[:FrameHeaderSize+len(p)])
 	frameWritePool.Put(bp)
 	return err
 }
 
 // ParseResizePayload decodes a FrameResize JSON payload.
 func ParseResizePayload(payload []byte) (ResizePayload, error) {
-	if r, ok := parseResizePayloadFast(payload); ok {
-		return r, nil
-	}
 	var r ResizePayload
-	if err := json.Unmarshal(payload, &r); err != nil {
+	if err := segjson.Unmarshal(payload, &r); err != nil {
 		return ResizePayload{}, fmt.Errorf("protocol: unmarshal resize payload: %w", err)
 	}
 	return r, nil
-}
-
-func skipJSONWS(b []byte, i int) int {
-	for i < len(b) {
-		switch b[i] {
-		case ' ', '\t', '\r', '\n':
-			i++
-		default:
-			return i
-		}
-	}
-	return i
-}
-
-func parseResizePayloadFast(b []byte) (ResizePayload, bool) {
-	i := skipJSONWS(b, 0)
-	if i >= len(b) || b[i] != '{' {
-		return ResizePayload{}, false
-	}
-	i = skipJSONWS(b, i+1)
-	var r ResizePayload
-	if i < len(b) && b[i] == '}' {
-		return r, skipJSONWS(b, i+1) == len(b)
-	}
-	for {
-		if i >= len(b) || b[i] != '"' {
-			return ResizePayload{}, false
-		}
-		i++
-		keyStart := i
-		for i < len(b) && b[i] != '"' {
-			if b[i] == '\\' || b[i] < 0x20 {
-				return ResizePayload{}, false
-			}
-			i++
-		}
-		if i >= len(b) {
-			return ResizePayload{}, false
-		}
-		key := b[keyStart:i]
-		i = skipJSONWS(b, i+1)
-		if i >= len(b) || b[i] != ':' {
-			return ResizePayload{}, false
-		}
-		i = skipJSONWS(b, i+1)
-		if i >= len(b) {
-			return ResizePayload{}, false
-		}
-		neg := false
-		if b[i] == '-' {
-			neg = true
-			i++
-			if i >= len(b) {
-				return ResizePayload{}, false
-			}
-		}
-		if b[i] < '0' || b[i] > '9' {
-			return ResizePayload{}, false
-		}
-		// Reject leading zeros like 01 (let json.Unmarshal report exact error).
-		if b[i] == '0' && i+1 < len(b) && b[i+1] >= '0' && b[i+1] <= '9' {
-			return ResizePayload{}, false
-		}
-		var val int64
-		digits := 0
-		for i < len(b) && b[i] >= '0' && b[i] <= '9' {
-			if digits >= 18 {
-				return ResizePayload{}, false
-			}
-			val = val*10 + int64(b[i]-'0')
-			i++
-			digits++
-		}
-		if i < len(b) && (b[i] == '.' || b[i] == 'e' || b[i] == 'E') {
-			return ResizePayload{}, false
-		}
-		if neg {
-			val = -val
-		}
-		switch string(key) {
-		case "cols":
-			r.Cols = int(val)
-		case "rows":
-			r.Rows = int(val)
-		case "cell_w":
-			r.CellW = int(val)
-		case "cell_h":
-			r.CellH = int(val)
-		default:
-			return ResizePayload{}, false
-		}
-		i = skipJSONWS(b, i)
-		if i >= len(b) {
-			return ResizePayload{}, false
-		}
-		if b[i] == ',' {
-			i = skipJSONWS(b, i+1)
-			continue
-		}
-		if b[i] == '}' {
-			return r, skipJSONWS(b, i+1) == len(b)
-		}
-		return ResizePayload{}, false
-	}
 }

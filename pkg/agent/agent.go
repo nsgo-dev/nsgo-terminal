@@ -308,11 +308,7 @@ func IdentifyFromTitle(title string) (Info, bool) {
 
 // IdentifyFromText detects an agent from distinctive startup banners or status footers.
 func IdentifyFromText(text string) (Info, bool) {
-	return infoFromBannerMask(bannerDFA.matchString(text))
-}
-
-func identifyFromRawBytes(raw []byte) (Info, bool) {
-	return infoFromBannerMask(bannerDFA.matchBytes(raw))
+	return infoFromBannerMask(matchBannerMaskString(text))
 }
 
 func infoFromBannerMask(mask uint16) (Info, bool) {
