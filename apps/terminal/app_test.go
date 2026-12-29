@@ -866,7 +866,7 @@ func TestDesktopAgentsSettingsAndOneClickApproval(t *testing.T) {
 		store.SidebarOpen.Set(true)
 		store.SidebarTab.Set(state.SidebarActivity)
 	})
-	a.Find("id:activity-approve-0")
+	a.Find("id:activity-approve-" + blkID)
 	a.Find("id:sidebar-activity-sort")
 	a.Find("id:sidebar-activity-filter")
 
@@ -926,9 +926,8 @@ func TestMobileApprovalBarFindToolsAndSnippetsDelete(t *testing.T) {
 	// Mobile Snippets delete button removes a snippet cleanly.
 	a.Press("id:mobile-tab-terminal")
 	a.Press("id:mobile-terminal-snippets")
-	a.Find("id:snippet-delete-0")
 	before := len(store.Snippets.Get())
-	a.Press("id:snippet-delete-0")
+	a.Press("id:snippet-delete-" + store.Snippets.Get()[0].ID)
 	a.WaitUntil(time.Second, func() bool {
 		return len(store.Snippets.Get()) == before-1
 	})

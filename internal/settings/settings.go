@@ -880,6 +880,7 @@ func (v View) renderHosts(cx *core.Scope, nameSig, addrSig, tokenSig *core.Signa
 					}
 					if h.HostID != "local" {
 						actions = append(actions, ui.Button{
+							TestID:  "host-remove-" + h.HostID,
 							Text:    tr.Remove,
 							Variant: ui.ButtonDanger,
 							OnPress: func() { store.RemoveHost(h.HostID) },

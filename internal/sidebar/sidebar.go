@@ -894,7 +894,7 @@ func (v View) renderActivityList(cx *core.Scope) core.Node {
 				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6, Margin: core.Edges{Top: 4}},
 				Children: []core.Node{
 					core.View{
-						TestID: fmt.Sprintf("activity-approve-%d", i),
+						TestID: "activity-approve-" + blkID,
 						OnPress: func(core.PressEvent) {
 							store.SendQuickReply(blkID, "y\r")
 						},
@@ -910,7 +910,7 @@ func (v View) renderActivityList(cx *core.Scope) core.Node {
 						},
 					},
 					core.View{
-						TestID: fmt.Sprintf("activity-deny-%d", i),
+						TestID: "activity-deny-" + blkID,
 						OnPress: func(core.PressEvent) {
 							store.SendQuickReply(blkID, "n\r")
 						},

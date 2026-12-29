@@ -593,7 +593,7 @@ func (v View) renderTerminalTab(cx *core.Scope) core.Node {
 									menu.Only(store, "client.browser.open", toolChip("mobile-tool-browser", tr.Browser, false, func() { store.Dispatch("client.browser.open", nil); toolsOpen.Set(false) })),
 									menu.Only(store, "pane.split", toolChip("mobile-tool-split-right", tr.SplitRight, false, func() { store.Dispatch("pane.split", map[string]any{"direction": "right"}) })),
 									menu.Only(store, "pane.split", toolChip("mobile-tool-split-down", tr.SplitDown, false, func() { store.Dispatch("pane.split", map[string]any{"direction": "down"}) })),
-									menu.Only(store, "pane.close", toolChip("mobile-tool-close-pane", tr.Close, false, func() { store.Dispatch("pane.close", nil) })),
+									menu.Only(store, "pane.close", toolChip("mobile-tool-close-pane-"+activeBlockID.Get(), tr.Close, false, func() { store.Dispatch("pane.close", nil) })),
 									menu.Only(store, "weft.terminal.clear", toolChip("mobile-tool-clear", tr.MenuClear, false, func() { store.Dispatch("weft.terminal.clear", nil) })),
 									menu.Only(store, "weft.terminal.reset", toolChip("mobile-tool-reset", tr.MenuReset, false, func() { store.Dispatch("weft.terminal.reset", nil) })),
 									menu.Only(store, "pane.readonly.toggle", toolChip("mobile-tool-readonly", tr.PaneLockedBadge, ro, func() { store.Dispatch("pane.readonly.toggle", nil) })),
@@ -935,7 +935,7 @@ func (v View) renderSessionsTab(cx *core.Scope) core.Node {
 							}
 							if len(sess.Windows) > 1 {
 								rightNodes = append(rightNodes, core.View{
-									TestID: fmt.Sprintf("mobile-session-%d-tab-%d-close", sIdx, wIdx),
+									TestID: "mobile-tab-close-" + w.WindowID,
 									Label:  tr.Close,
 									OnPress: func(core.PressEvent) {
 										cx.PlayHaptic(core.HapticLight)
@@ -1022,7 +1022,7 @@ func (v View) renderSessionsTab(cx *core.Scope) core.Node {
 			}
 			if len(store.Sessions) > 1 {
 				sessHeaderRight = append(sessHeaderRight, core.View{
-					TestID: fmt.Sprintf("mobile-session-%d-close", sIdx),
+					TestID: "mobile-session-close-" + sess.SessionID,
 					Label:  tr.Close,
 					OnPress: func(core.PressEvent) {
 						cx.PlayHaptic(core.HapticLight)

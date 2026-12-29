@@ -12,6 +12,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo-terminal/internal/app"
 	"github.com/nsgo-dev/nsgo-terminal/internal/state"
+	"github.com/nsgo-dev/nsgo-terminal/pkg/client"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/server"
 	"github.com/nsgo-dev/nsgo/core"
@@ -158,5 +159,67 @@ func TestDesktopAndMobileQRPairingLiveE2E(t *testing.T) {
 	})
 	if !strings.Contains(mirrored, marker) {
 		t.Fatalf("expected mobile mirrored terminal to contain %q, got %q", marker, mirrored)
+	}
+}
+
+// A new pairing request replaces the pending one, so the focus on the first device's button must not pass to the second's.
+func TestEnterDoesNotAnswerNextPairingRequest(t *testing.T) {
+	for _, button := range []string{"pair-reject", "pair-approve"} {
+		t.Run(button, func(t *testing.T) {
+			dir := t.TempDir()
+			sockDir, err := os.MkdirTemp("", "weftpair-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+			sock := filepath.Join(sockDir, "w.sock")
+			srv, err := server.New(server.Options{SocketPath: sock, WSAddr: "127.0.0.1:0", StateDir: dir, Version: "test"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if err := srv.Start(ctx); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				shutCtx, shutCancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer shutCancel()
+				_ = srv.Shutdown(shutCtx)
+			}()
+
+			var store *state.Store
+			a := nsgotest.Start(t,
+				app.NewRoot(state.Options{ServerAddr: "unix://" + sock}, func(s *state.Store) { store = s }),
+				nsgotest.Environment(core.Environment{OS: core.OSWeb, Idiom: core.IdiomDesktop, Locale: "en-US"}), nsgotest.Size(1280, 800))
+			a.Press("id:tabbar-pair")
+			a.WaitUntil(5*time.Second, func() bool {
+				st := store.PairingStatus.Get()
+				return st != nil && st.Session != nil && st.Session.PairingURI != ""
+			})
+			uri := store.PairingStatus.Get().Session.PairingURI
+			pending := func() string {
+				if st := store.PairingStatus.Get(); st != nil && st.Pending != nil {
+					return st.Pending.DeviceName
+				}
+				return ""
+			}
+			request := func(name string) {
+				go func() { _, _ = client.PairWithURI(ctx, uri, name, "test", func(protocol.PairRequestResponse) {}) }()
+				a.WaitUntil(5*time.Second, func() bool { return pending() == name })
+				a.Settle()
+			}
+
+			request("first")
+			a.Focus("id:" + button)
+			request("second")
+			a.Key("Enter")
+			for deadline := time.Now().Add(500 * time.Millisecond); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+				a.Settle()
+				if got := readGraph(a, store, pending); got != "second" {
+					t.Fatalf("Enter answered the second device's request; pending is now %q", got)
+				}
+			}
+		})
 	}
 }

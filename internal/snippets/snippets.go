@@ -402,7 +402,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 																store.RunSnippet(sn, false)
 															}, true),
 															core.View{
-																TestID: fmt.Sprintf("snippet-delete-%d", i),
+																TestID: "snippet-delete-" + sn.ID,
 																OnPress: func(core.PressEvent) {
 																	store.DeleteSnippet(sn.ID)
 																},
@@ -850,7 +850,7 @@ func (v View) renderMobile(
 																},
 															},
 															core.View{
-																TestID: fmt.Sprintf("snippet-delete-%d", i),
+																TestID: "snippet-delete-" + sn.ID,
 																Label:  tr.Delete,
 																OnPress: func(core.PressEvent) {
 																	cx.PlayHaptic(core.HapticLight)
