@@ -48,15 +48,26 @@ type ResizePayload struct {
 
 const frameWriteInlineMax = 32 * 1024
 
+type frameWriteBuf struct {
+	buf    [FrameHeaderSize + frameWriteInlineMax]byte
+	resize ResizePayload
+}
+
 var frameWritePool = sync.Pool{
 	New: func() any {
-		return new([FrameHeaderSize + frameWriteInlineMax]byte)
+		return new(frameWriteBuf)
 	},
 }
 
 var frameHeaderPool = sync.Pool{
 	New: func() any {
 		return new([FrameHeaderSize]byte)
+	},
+}
+
+var resizePayloadPool = sync.Pool{
+	New: func() any {
+		return new(ResizePayload)
 	},
 }
 
@@ -67,13 +78,22 @@ func WriteFrame(w io.Writer, typ byte, payload []byte) error {
 		return ErrFrameTooLarge
 	}
 
+	if len(payload) == 0 {
+		hp := frameHeaderPool.Get().(*[FrameHeaderSize]byte)
+		hp[0] = typ
+		binary.BigEndian.PutUint32(hp[1:FrameHeaderSize], 0)
+		_, err := w.Write(hp[:])
+		frameHeaderPool.Put(hp)
+		return err
+	}
+
 	// Combine header + payload into one Write call up to 32 KiB to minimize syscalls and partial framing.
 	if len(payload) <= frameWriteInlineMax {
-		bp := frameWritePool.Get().(*[FrameHeaderSize + frameWriteInlineMax]byte)
-		bp[0] = typ
-		binary.BigEndian.PutUint32(bp[1:FrameHeaderSize], uint32(len(payload)))
-		copy(bp[FrameHeaderSize:], payload)
-		_, err := w.Write(bp[:FrameHeaderSize+len(payload)])
+		bp := frameWritePool.Get().(*frameWriteBuf)
+		bp.buf[0] = typ
+		binary.BigEndian.PutUint32(bp.buf[1:FrameHeaderSize], uint32(len(payload)))
+		copy(bp.buf[FrameHeaderSize:], payload)
+		_, err := w.Write(bp.buf[:FrameHeaderSize+len(payload)])
 		frameWritePool.Put(bp)
 		return err
 	}
@@ -144,6 +164,21 @@ func ReadFrameInto(r io.Reader, dst []byte) (byte, []byte, error) {
 
 // AppendResizePayload appends the JSON encoding of resize to dst.
 func AppendResizePayload(dst []byte, resize ResizePayload) []byte {
+	rp := resizePayloadPool.Get().(*ResizePayload)
+	*rp = resize
+	out, err := segjson.Append(dst, rp, 0)
+	resizePayloadPool.Put(rp)
+	if err != nil {
+		return dst
+	}
+	return out
+}
+
+// AppendResizePayloadPtr appends the JSON encoding of *resize to dst without boxing.
+func AppendResizePayloadPtr(dst []byte, resize *ResizePayload) []byte {
+	if resize == nil {
+		return dst
+	}
 	out, err := segjson.Append(dst, resize, 0)
 	if err != nil {
 		return dst
@@ -153,25 +188,30 @@ func AppendResizePayload(dst []byte, resize ResizePayload) []byte {
 
 // WriteResizeFrame encodes a ResizePayload and writes it as a FrameResize frame.
 func WriteResizeFrame(w io.Writer, resize ResizePayload) error {
-	bp := frameWritePool.Get().(*[FrameHeaderSize + frameWriteInlineMax]byte)
-	p, err := segjson.Append(bp[FrameHeaderSize:FrameHeaderSize], resize, 0)
+	bp := frameWritePool.Get().(*frameWriteBuf)
+	bp.resize = resize
+	p, err := segjson.Append(bp.buf[FrameHeaderSize:FrameHeaderSize], &bp.resize, 0)
 	if err != nil {
 		frameWritePool.Put(bp)
 		return fmt.Errorf("protocol: marshal resize payload: %w", err)
 	}
 
-	bp[0] = FrameResize
-	binary.BigEndian.PutUint32(bp[1:FrameHeaderSize], uint32(len(p)))
-	_, err = w.Write(bp[:FrameHeaderSize+len(p)])
+	bp.buf[0] = FrameResize
+	binary.BigEndian.PutUint32(bp.buf[1:FrameHeaderSize], uint32(len(p)))
+	_, err = w.Write(bp.buf[:FrameHeaderSize+len(p)])
 	frameWritePool.Put(bp)
 	return err
 }
 
 // ParseResizePayload decodes a FrameResize JSON payload.
 func ParseResizePayload(payload []byte) (ResizePayload, error) {
-	var r ResizePayload
-	if err := segjson.Unmarshal(payload, &r); err != nil {
+	rp := resizePayloadPool.Get().(*ResizePayload)
+	*rp = ResizePayload{}
+	if err := segjson.Unmarshal(payload, rp); err != nil {
+		resizePayloadPool.Put(rp)
 		return ResizePayload{}, fmt.Errorf("protocol: unmarshal resize payload: %w", err)
 	}
+	r := *rp
+	resizePayloadPool.Put(rp)
 	return r, nil
 }

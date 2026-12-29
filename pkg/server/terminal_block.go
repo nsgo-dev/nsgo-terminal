@@ -1168,8 +1168,22 @@ func (b *TerminalBlock) ServeMirror(ctx context.Context, conn client.DataConn, c
 	go func() {
 		defer close(readDone)
 		defer cancel()
+		into, hasInto := conn.(client.FrameIntoReader)
+		var inBuf []byte
+		if hasInto {
+			inBuf = make([]byte, 4096)
+		}
 		for {
-			typ, payload, err := conn.ReadFrame()
+			var (
+				typ     byte
+				payload []byte
+				err     error
+			)
+			if hasInto {
+				typ, payload, err = into.ReadFrameInto(inBuf)
+			} else {
+				typ, payload, err = conn.ReadFrame()
+			}
 			if err != nil {
 				return
 			}
@@ -1192,11 +1206,13 @@ func (b *TerminalBlock) ServeMirror(ctx context.Context, conn client.DataConn, c
 
 	sentCols, sentRows := 0, 0
 	var resizeBuf [96]byte
+	var resizeReq protocol.ResizePayload
 	sendResize := func(cols, rows int) error {
-		payload := protocol.AppendResizePayload(resizeBuf[:0], protocol.ResizePayload{
+		resizeReq = protocol.ResizePayload{
 			Cols: cols,
 			Rows: rows,
-		})
+		}
+		payload := protocol.AppendResizePayloadPtr(resizeBuf[:0], &resizeReq)
 		return conn.WriteFrame(protocol.FrameResize, payload)
 	}
 
@@ -1748,7 +1764,7 @@ func lowerASCIIByte(b byte) byte {
 }
 
 // indexFoldASCII finds the first index of lowerNeedle (which must be non-empty lowercase ASCII)
-// in s using stdlib SIMD strings.IndexByte and strings.EqualFold without allocating.
+// in s using stdlib SIMD strings.IndexByte and inline ASCII folding without allocating.
 func indexFoldASCII(s, lowerNeedle string) int {
 	nLen := len(lowerNeedle)
 	if nLen == 0 {
@@ -1766,7 +1782,7 @@ func indexFoldASCII(s, lowerNeedle string) int {
 				return -1
 			}
 			pos := i + off
-			if nLen == 1 || strings.EqualFold(s[pos:pos+nLen], lowerNeedle) {
+			if nLen == 1 || equalFoldLowerASCII(s[pos:pos+nLen], lowerNeedle) {
 				return pos
 			}
 			i = pos + 1
@@ -1776,31 +1792,67 @@ func indexFoldASCII(s, lowerNeedle string) int {
 
 	hi := lo - ('a' - 'A')
 	const chunkSize = 4096
-	for i := 0; i < limit; {
-		end := min(i+chunkSize, limit)
-		win := s[i:end]
-		loIdx := strings.IndexByte(win, lo)
-		var hiIdx int
-		if loIdx >= 0 {
-			hiIdx = strings.IndexByte(win[:loIdx], hi)
-		} else {
-			hiIdx = strings.IndexByte(win, hi)
+	for chunkStart := 0; chunkStart < limit; chunkStart += chunkSize {
+		chunkEnd := min(chunkStart+chunkSize, limit)
+		chunk := s[chunkStart:chunkEnd]
+		loOff := strings.IndexByte(chunk, lo)
+		hiOff := strings.IndexByte(chunk, hi)
+		for loOff >= 0 || hiOff >= 0 {
+			var off int
+			var fromLo bool
+			if loOff >= 0 && (hiOff < 0 || loOff < hiOff) {
+				off = loOff
+				fromLo = true
+			} else {
+				off = hiOff
+			}
+			pos := chunkStart + off
+			if nLen == 1 || equalFoldLowerASCII(s[pos:pos+nLen], lowerNeedle) {
+				return pos
+			}
+			next := off + 1
+			if fromLo {
+				if next < len(chunk) {
+					if rel := strings.IndexByte(chunk[next:], lo); rel >= 0 {
+						loOff = next + rel
+					} else {
+						loOff = -1
+					}
+				} else {
+					loOff = -1
+				}
+			} else {
+				if next < len(chunk) {
+					if rel := strings.IndexByte(chunk[next:], hi); rel >= 0 {
+						hiOff = next + rel
+					} else {
+						hiOff = -1
+					}
+				} else {
+					hiOff = -1
+				}
+			}
 		}
-		off := loIdx
-		if hiIdx >= 0 {
-			off = hiIdx
-		}
-		if off < 0 {
-			i = end
-			continue
-		}
-		pos := i + off
-		if nLen == 1 || strings.EqualFold(s[pos:pos+nLen], lowerNeedle) {
-			return pos
-		}
-		i = pos + 1
 	}
 	return -1
+}
+
+// equalFoldLowerASCII reports whether cand (same length as lowerNeedle, with byte 0 already matched)
+// equals lowerNeedle under ASCII case-folding, falling back to strings.EqualFold if non-ASCII bytes appear.
+func equalFoldLowerASCII(cand, lowerNeedle string) bool {
+	for j := 1; j < len(lowerNeedle); j++ {
+		c := cand[j]
+		if c >= utf8.RuneSelf {
+			return strings.EqualFold(cand, lowerNeedle)
+		}
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lowerNeedle[j] {
+			return false
+		}
+	}
+	return true
 }
 
 // Pre-allocated read-only byte sequences for encodeKeyFallback so common keystrokes allocate zero bytes.

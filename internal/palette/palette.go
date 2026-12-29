@@ -901,18 +901,27 @@ func FuzzyScore(query, title, subtitle, group string) (int, bool) {
 		return 0, true
 	}
 	if len(trimmed) <= 128 {
-		var qBuf [128]byte
 		ascii := true
+		hasUpper := false
 		for i := 0; i < len(trimmed); i++ {
 			c := trimmed[i]
 			if c >= utf8.RuneSelf {
 				ascii = false
 				break
 			}
-			qBuf[i] = lowerASCIIByte(c)
+			if c >= 'A' && c <= 'Z' {
+				hasUpper = true
+			}
 		}
 		if ascii {
-			return fuzzyScoreLowerASCIIBytes(qBuf[:len(trimmed)], title, subtitle, group)
+			if !hasUpper {
+				return fuzzyScoreLowerASCII(trimmed, title, subtitle, group)
+			}
+			var qBuf [128]byte
+			for i := 0; i < len(trimmed); i++ {
+				qBuf[i] = lowerASCIIByte(trimmed[i])
+			}
+			return fuzzyScoreLowerASCII(qBuf[:len(trimmed)], title, subtitle, group)
 		}
 	}
 	q := strings.ToLower(trimmed)
@@ -924,9 +933,7 @@ func fuzzyScoreLower(q string, qASCII bool, title, subtitle, group string) (int,
 		return 0, true
 	}
 	if qASCII && len(q) <= 128 {
-		var qBuf [128]byte
-		copy(qBuf[:], q)
-		return fuzzyScoreLowerASCIIBytes(qBuf[:len(q)], title, subtitle, group)
+		return fuzzyScoreLowerASCII(q, title, subtitle, group)
 	}
 	best := -1
 	if sc, ok := scoreField(q, title); ok {
@@ -953,36 +960,45 @@ func fuzzyScoreLower(q string, qASCII bool, title, subtitle, group string) (int,
 	return best, true
 }
 
-func fuzzyScoreLowerASCIIBytes(q []byte, title, subtitle, group string) (int, bool) {
+func fuzzyScoreLowerASCII[Q ~string | ~[]byte](q Q, title, subtitle, group string) (int, bool) {
 	best := -1
 	tASCII := true
-	if sc, ok, ascii := scoreFieldASCII(q, title); ok {
+	sawFirst := false
+	if sc, ok, ascii, foundFirst := scoreFieldASCII(q, title); ok {
 		// Title matches take clear precedence over subtitle or group matches.
 		best = sc + 200
 	} else {
 		tASCII = ascii
+		sawFirst = sawFirst || foundFirst
 	}
 	sASCII := true
 	if subtitle != "" {
-		if sc, ok, ascii := scoreFieldASCII(q, subtitle); ok {
+		if sc, ok, ascii, foundFirst := scoreFieldASCII(q, subtitle); ok {
 			if sc+60 > best {
 				best = sc + 60
 			}
 		} else {
 			sASCII = ascii
+			sawFirst = sawFirst || foundFirst
 		}
 	}
 	gASCII := true
 	if group != "" {
-		if sc, ok, ascii := scoreFieldASCII(q, group); ok {
+		if sc, ok, ascii, foundFirst := scoreFieldASCII(q, group); ok {
 			if sc > best {
 				best = sc
 			}
 		} else {
 			gASCII = ascii
+			sawFirst = sawFirst || foundFirst
 		}
 	}
 	if best < 0 && (subtitle != "" || group != "") {
+		// If q[0] is not a space and never appeared in any individual ASCII field,
+		// joining them with spaces cannot produce a subsequence match.
+		if tASCII && sASCII && gASCII && !sawFirst && q[0] != ' ' {
+			return 0, false
+		}
 		combLen := len(title) + len(subtitle) + len(group) + 2
 		if tASCII && sASCII && gASCII && combLen <= 256 {
 			var comb [256]byte
@@ -1007,12 +1023,26 @@ func fuzzyScoreLowerASCIIBytes(q []byte, title, subtitle, group string) (int, bo
 }
 
 // scoreFieldASCII scores lowercase ASCII query q against target in a single pass for non-matches.
-// Returns (score, matched, isASCII).
-func scoreFieldASCII(q []byte, target string) (int, bool, bool) {
+// Returns (score, matched, isASCII, foundFirstChar).
+func scoreFieldASCII[Q ~string | ~[]byte](q Q, target string) (int, bool, bool, bool) {
 	qLen := len(q)
 	tLen := len(target)
 	if tLen < qLen {
-		return 0, false, isASCIIString(target)
+		foundFirst := false
+		q0 := q[0]
+		for ti := 0; ti < tLen; ti++ {
+			c := target[ti]
+			if c >= utf8.RuneSelf {
+				return 0, false, false, true
+			}
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c == q0 {
+				foundFirst = true
+			}
+		}
+		return 0, false, true, foundFirst
 	}
 
 	// Single-pass subsequence scan that simultaneously verifies ASCII and tracks
@@ -1027,7 +1057,7 @@ func scoreFieldASCII(q []byte, target string) (int, bool, bool) {
 		c := target[ti]
 		if c >= utf8.RuneSelf {
 			sc, ok := scoreField(string(q), target)
-			return sc, ok, false
+			return sc, ok, false, true
 		}
 		if c >= 'A' && c <= 'Z' {
 			c += 'a' - 'A'
@@ -1055,40 +1085,40 @@ func scoreFieldASCII(q []byte, target string) (int, bool, bool) {
 			for k := ti + 1; k < tLen; k++ {
 				if target[k] >= utf8.RuneSelf {
 					sc, ok := scoreField(string(q), target)
-					return sc, ok, false
+					return sc, ok, false, true
 				}
 			}
 			if contiguous {
 				if firstMatch == 0 {
 					if tLen == qLen {
-						return 1000, true, true
+						return 1000, true, true, true
 					}
-					return 850 - min(tLen-qLen, 80), true, true
+					return 850 - min(tLen-qLen, 80), true, true, true
 				}
 				bonus := 0
 				if wordBoundaryTable[target[firstMatch-1]] {
 					bonus = 80
 				}
-				return 650 + bonus - min(firstMatch*2, 100), true, true
+				return 650 + bonus - min(firstMatch*2, 100), true, true, true
 			}
 			// Check if a contiguous substring exists at or after firstMatch.
-			if idx := indexFoldASCIIString(target[firstMatch:], q); idx >= 0 {
+			if idx := indexFoldASCIISeq(target[firstMatch:], q); idx >= 0 {
 				pos := firstMatch + idx
 				bonus := 0
 				if pos > 0 && wordBoundaryTable[target[pos-1]] {
 					bonus = 80
 				}
-				return 650 + bonus - min(pos*2, 100), true, true
+				return 650 + bonus - min(pos*2, 100), true, true, true
 			}
 			score -= min(tLen-qLen, 60)
-			return score, true, true
+			return score, true, true, true
 		}
 		qCur = q[qi]
 	}
-	return 0, false, true
+	return 0, false, true, qi > 0
 }
 
-func scoreFieldASCIIBytes(q, target []byte) (int, bool) {
+func scoreFieldASCIIBytes[Q ~string | ~[]byte](q Q, target []byte) (int, bool) {
 	qLen := len(q)
 	tLen := len(target)
 	if tLen < qLen {
@@ -1137,7 +1167,7 @@ func scoreFieldASCIIBytes(q, target []byte) (int, bool) {
 				}
 				return 650 + bonus - min(firstMatch*2, 100), true
 			}
-			if idx := indexFoldASCIIBytes(target[firstMatch:], q); idx >= 0 {
+			if idx := indexFoldASCIISeq(target[firstMatch:], q); idx >= 0 {
 				pos := firstMatch + idx
 				bonus := 0
 				if pos > 0 && wordBoundaryTable[target[pos-1]] {
@@ -1153,37 +1183,7 @@ func scoreFieldASCIIBytes(q, target []byte) (int, bool) {
 	return 0, false
 }
 
-func indexFoldASCIIString(s string, lowerNeedle []byte) int {
-	nLen := len(lowerNeedle)
-	if nLen == 0 {
-		return 0
-	}
-	last := len(s) - nLen
-	b0 := lowerNeedle[0]
-	upper0 := b0
-	if b0 >= 'a' && b0 <= 'z' {
-		upper0 = b0 - ('a' - 'A')
-	}
-	for i := 0; i <= last; i++ {
-		c := s[i]
-		if c != b0 && c != upper0 {
-			continue
-		}
-		matched := true
-		for j := 1; j < nLen; j++ {
-			if lowerASCIIByte(s[i+j]) != lowerNeedle[j] {
-				matched = false
-				break
-			}
-		}
-		if matched {
-			return i
-		}
-	}
-	return -1
-}
-
-func indexFoldASCIIBytes(s, lowerNeedle []byte) int {
+func indexFoldASCIISeq[S, N ~string | ~[]byte](s S, lowerNeedle N) int {
 	nLen := len(lowerNeedle)
 	if nLen == 0 {
 		return 0

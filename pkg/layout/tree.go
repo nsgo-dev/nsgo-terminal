@@ -3,7 +3,6 @@ package layout
 import (
 	"errors"
 	"math"
-	"strings"
 
 	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
 )
@@ -94,16 +93,16 @@ func NewTree(blockID string) *Tree {
 
 // clampRatio constrains a split ratio to [MinRatio, MaxRatio].
 func clampRatio(r float64) float64 {
+	if r >= MinRatio && r <= MaxRatio {
+		return r
+	}
 	if math.IsNaN(r) {
 		return DefaultRatio
 	}
 	if r < MinRatio {
 		return MinRatio
 	}
-	if r > MaxRatio {
-		return MaxRatio
-	}
-	return r
+	return MaxRatio
 }
 
 // Contains reports whether blockID exists in the tree.
@@ -355,25 +354,26 @@ func (t *Tree) SetSplitRatio(path string, ratio float64) error {
 		return ErrInvalidPath
 	}
 	cur := t.Root
-	if path != "" {
-		rest := path
-		for {
-			seg, after, hasDot := strings.Cut(rest, ".")
+	if len(path) > 0 {
+		for i := 0; i < len(path); {
 			if cur == nil || cur.IsLeaf() {
 				return ErrInvalidPath
 			}
-			switch seg {
-			case "0":
+			switch path[i] {
+			case '0':
 				cur = cur.First
-			case "1":
+			case '1':
 				cur = cur.Second
 			default:
 				return ErrInvalidPath
 			}
-			if !hasDot {
-				break
+			i++
+			if i < len(path) {
+				if path[i] != '.' || i+1 == len(path) {
+					return ErrInvalidPath
+				}
+				i++
 			}
-			rest = after
 		}
 	}
 	if cur == nil || cur.IsLeaf() {
@@ -642,29 +642,48 @@ func findBestFocus(n *Node, r Rect, fromID string, src Rect, srcCX, srcCY float6
 	if n == nil {
 		return
 	}
-	// Prune entire subtrees whose bounding box cannot contain any leaf in direction dir.
+	// Prune entire subtrees whose bounding box cannot contain any leaf in direction dir,
+	// or cannot improve upon an already-found overlapping candidate's primary gap.
 	switch dir {
 	case DirLeft:
 		if r.X >= src.X+geomEps {
+			return
+		}
+		if *hasBest && best.overlaps && src.X-(r.X+r.W) > best.primaryGap+geomEps {
 			return
 		}
 	case DirRight:
 		if r.X+r.W <= src.X+src.W-geomEps {
 			return
 		}
+		if *hasBest && best.overlaps && r.X-(src.X+src.W) > best.primaryGap+geomEps {
+			return
+		}
 	case DirUp:
 		if r.Y >= src.Y+geomEps {
+			return
+		}
+		if *hasBest && best.overlaps && src.Y-(r.Y+r.H) > best.primaryGap+geomEps {
 			return
 		}
 	case DirDown:
 		if r.Y+r.H <= src.Y+src.H-geomEps {
 			return
 		}
+		if *hasBest && best.overlaps && r.Y-(src.Y+src.H) > best.primaryGap+geomEps {
+			return
+		}
 	}
 	if !n.IsLeaf() {
 		r1, r2 := splitRect(r, n.Axis, clampRatio(n.Ratio))
-		findBestFocus(n.First, r1, fromID, src, srcCX, srcCY, dir, best, hasBest)
-		findBestFocus(n.Second, r2, fromID, src, srcCX, srcCY, dir, best, hasBest)
+		// Visit the closer half first so branch-and-bound prunes farther subtrees early.
+		if (dir == DirLeft && n.Axis == AxisHorizontal) || (dir == DirUp && n.Axis == AxisVertical) {
+			findBestFocus(n.Second, r2, fromID, src, srcCX, srcCY, dir, best, hasBest)
+			findBestFocus(n.First, r1, fromID, src, srcCX, srcCY, dir, best, hasBest)
+		} else {
+			findBestFocus(n.First, r1, fromID, src, srcCX, srcCY, dir, best, hasBest)
+			findBestFocus(n.Second, r2, fromID, src, srcCX, srcCY, dir, best, hasBest)
+		}
 		return
 	}
 	id := n.BlockID

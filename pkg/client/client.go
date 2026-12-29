@@ -24,6 +24,19 @@ var respChanPool = sync.Pool{
 	},
 }
 
+type reqScratch struct {
+	msg       protocol.Message
+	paramsBuf []byte
+}
+
+var reqScratchPool = sync.Pool{
+	New: func() any {
+		return &reqScratch{
+			paramsBuf: make([]byte, 0, 256),
+		}
+	},
+}
+
 // Weft JSON-RPC method names shared between pkg/client and pkg/server.
 const (
 	MethodWhoAmI        = "whoami"
@@ -475,9 +488,48 @@ func (c *Client) RawCall(ctx context.Context, method, sessionID string, params a
 
 	var idBuf [24]byte
 	id := string(strconv.AppendUint(append(idBuf[:0], "req-"...), c.reqSeq.Add(1), 10))
-	req, err := protocol.NewRequest(id, method, sessionID, params)
-	if err != nil {
-		return nil, err
+
+	var req *protocol.Message
+	var scratch *reqScratch
+	switch c.transport.(type) {
+	case *ndjsonTransport, *wsControlTransport:
+		scratch = reqScratchPool.Get().(*reqScratch)
+		scratch.msg = protocol.Message{
+			Type:      protocol.MessageTypeRequest,
+			ID:        id,
+			Method:    method,
+			SessionID: sessionID,
+		}
+		if params != nil {
+			buf, err := segjson.Append(scratch.paramsBuf[:0], params, segjson.EscapeHTML|segjson.SortMapKeys)
+			if err != nil {
+				if cap(buf) <= 64*1024 {
+					scratch.paramsBuf = buf[:0]
+					reqScratchPool.Put(scratch)
+				}
+				return nil, fmt.Errorf("marshal request params: %w", err)
+			}
+			scratch.paramsBuf = buf
+			scratch.msg.Params = buf
+		}
+		req = &scratch.msg
+	default:
+		var err error
+		req, err = protocol.NewRequest(id, method, sessionID, params)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	releaseScratch := func() {
+		if scratch != nil {
+			scratch.msg = protocol.Message{}
+			if cap(scratch.paramsBuf) <= 64*1024 {
+				scratch.paramsBuf = scratch.paramsBuf[:0]
+				reqScratchPool.Put(scratch)
+			}
+			scratch = nil
+		}
 	}
 
 	ch := respChanPool.Get().(chan *protocol.Message)
@@ -486,6 +538,7 @@ func (c *Client) RawCall(ctx context.Context, method, sessionID string, params a
 		err := c.closeErr
 		c.mu.Unlock()
 		respChanPool.Put(ch)
+		releaseScratch()
 		if err == nil {
 			err = ErrClientClosed
 		}
@@ -494,7 +547,9 @@ func (c *Client) RawCall(ctx context.Context, method, sessionID string, params a
 	c.pending[id] = ch
 	c.mu.Unlock()
 
-	if err := c.transport.SendMessage(ctx, req); err != nil {
+	sendErr := c.transport.SendMessage(ctx, req)
+	releaseScratch()
+	if sendErr != nil {
 		c.mu.Lock()
 		_, stillPending := c.pending[id]
 		if stillPending {
@@ -504,7 +559,7 @@ func (c *Client) RawCall(ctx context.Context, method, sessionID string, params a
 		if stillPending {
 			respChanPool.Put(ch)
 		}
-		return nil, err
+		return nil, sendErr
 	}
 
 	handleResp := func(resp *protocol.Message, ok bool) (json.RawMessage, error) {
@@ -575,7 +630,7 @@ func callSlice[T any](c *Client, ctx context.Context, method, sessionID string, 
 		}
 		return out, nil
 	}
-	var wrapper map[string]json.RawMessage
+	wrapper := make(map[string]json.RawMessage, 2)
 	if err := segjson.Unmarshal(trimmed, &wrapper); err != nil {
 		return nil, fmt.Errorf("client: decode %s response: %w", method, err)
 	}
@@ -606,7 +661,7 @@ func callStringField(c *Client, ctx context.Context, method, sessionID string, p
 		}
 		return s, nil
 	}
-	var obj map[string]json.RawMessage
+	obj := make(map[string]json.RawMessage, 2)
 	if err := segjson.Unmarshal(trimmed, &obj); err != nil {
 		return "", fmt.Errorf("client: decode %s response: %w", method, err)
 	}

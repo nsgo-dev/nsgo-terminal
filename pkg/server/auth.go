@@ -46,7 +46,7 @@ func (s *Server) authorize(cc *clientConn, tok string) error {
 	s.mu.Lock()
 	cc.authed = true
 	cc.deviceID = deviceID
-	s.clients[cc.id] = cc
+	s.registerClientLocked(cc)
 	s.mu.Unlock()
 	return nil
 }
