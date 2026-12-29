@@ -416,3 +416,26 @@ func TestDetectorNotificationAndChunkedUTF8Stripping(t *testing.T) {
 		}
 	}
 }
+
+func TestAppendStrippedBulkVsBytewiseParity(t *testing.T) {
+	stream := []byte(
+		"\x1b]0;Claude Code\x07" +
+			"\x1b[38;2;120;180;255m终端性能测试\x1b[0m \x1b[?25l\x1b[1 q" +
+			"\x1b]8;;file:///workspace/a.go\x1b\\a.go\x1b]8;;\x1b\\ ✓\r\n\r\n" +
+			"\x1b[1;32mPASS\x1b[0m\tpkg/agent\r" +
+			"quote \xe2\x80\x9chi\xe2\x80\x9d \x1b]7501;working\x07done\n",
+	)
+	dBulk := NewDetector(nil)
+	dByte := NewDetector(nil)
+
+	dBulk.appendStrippedLocked(stream)
+	for i := range stream {
+		dByte.appendStrippedLocked(stream[i : i+1])
+	}
+	if string(dBulk.recentBuf) != string(dByte.recentBuf) {
+		t.Fatalf("stripped mismatch:\n bulk=%q\n byte=%q", dBulk.recentBuf, dByte.recentBuf)
+	}
+	if dBulk.ansiState != dByte.ansiState || dBulk.utf8Rem != dByte.utf8Rem {
+		t.Fatalf("state mismatch: bulk=(%d,%d) byte=(%d,%d)", dBulk.ansiState, dBulk.utf8Rem, dByte.ansiState, dByte.utf8Rem)
+	}
+}

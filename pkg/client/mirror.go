@@ -45,6 +45,7 @@ type MirrorConn struct {
 
 	writeMu   sync.Mutex
 	resizeBuf [96]byte
+	resizeReq protocol.ResizePayload
 	closed    bool
 	closeOnce sync.Once
 }
@@ -173,19 +174,20 @@ func (m *MirrorConn) Write(p []byte) (int, error) {
 	return written, nil
 }
 
-// ResizePixels sends a protocol.FrameResize frame encoded via protocol.AppendResizePayload.
+// ResizePixels sends a protocol.FrameResize frame encoded via protocol.AppendResizePayloadPtr.
 func (m *MirrorConn) ResizePixels(cols, rows, cellWidth, cellHeight int) error {
 	m.writeMu.Lock()
 	defer m.writeMu.Unlock()
 	if m.closed {
 		return ErrStreamClosed
 	}
-	payload := protocol.AppendResizePayload(m.resizeBuf[:0], protocol.ResizePayload{
+	m.resizeReq = protocol.ResizePayload{
 		Cols:  cols,
 		Rows:  rows,
 		CellW: cellWidth,
 		CellH: cellHeight,
-	})
+	}
+	payload := protocol.AppendResizePayloadPtr(m.resizeBuf[:0], &m.resizeReq)
 	return m.conn.WriteFrame(protocol.FrameResize, payload)
 }
 

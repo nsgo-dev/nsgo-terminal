@@ -238,12 +238,18 @@ func toLowerASCIIBytes(dst []byte, src string) []byte {
 
 // IdentifyFromTitle detects an active coding agent from a terminal window title (OSC 0/2).
 func IdentifyFromTitle(title string) (Info, bool) {
+	info, ok, _ := identifyFromTitle(title)
+	return info, ok
+}
+
+func identifyFromTitle(title string) (Info, bool, bool) {
 	trimmed := strings.TrimSpace(title)
 	if trimmed == "" {
-		return Info{}, false
+		return Info{}, false, false
 	}
 	// Strip common leading spinner/status runes emitted by Claude Code / Codex / Gemini.
 	start := 0
+	sawSpinner := false
 	for start < len(trimmed) {
 		b := trimmed[start]
 		if b < utf8.RuneSelf {
@@ -254,7 +260,12 @@ func IdentifyFromTitle(title string) (Info, bool) {
 			break
 		}
 		r, sz := utf8.DecodeRuneInString(trimmed[start:])
-		if isSpinnerRune(r) || r == '✳' || r == '✦' || r == '●' || r == '○' || r == '·' {
+		if isSpinnerRune(r) {
+			sawSpinner = true
+			start += sz
+			continue
+		}
+		if r == '✳' || r == '✦' || r == '●' || r == '○' || r == '·' {
 			start += sz
 			continue
 		}
@@ -266,44 +277,60 @@ func IdentifyFromTitle(title string) (Info, bool) {
 		cleaned := toLowerASCIIBytes(stack[:], cleanedOrig)
 		switch {
 		case bytes.Contains(cleaned, litClaudeCode) || string(cleaned) == "claude" || bytes.HasPrefix(cleaned, litClaudeSp):
-			return infoByKind(KindClaude)
+			info, ok := infoByKind(KindClaude)
+			return info, ok, sawSpinner
 		case bytes.Contains(cleaned, litOpenAICodex) || string(cleaned) == "codex" || bytes.HasPrefix(cleaned, litCodexSp):
-			return infoByKind(KindCodex)
+			info, ok := infoByKind(KindCodex)
+			return info, ok, sawSpinner
 		case bytes.Contains(cleaned, litGeminiCLI) || string(cleaned) == "gemini" || bytes.HasPrefix(cleaned, litGeminiSp) || strings.HasPrefix(trimmed, "✦"):
-			return infoByKind(KindGemini)
+			info, ok := infoByKind(KindGemini)
+			return info, ok, sawSpinner
 		case bytes.Contains(cleaned, litOpenCode):
-			return infoByKind(KindOpenCode)
+			info, ok := infoByKind(KindOpenCode)
+			return info, ok, sawSpinner
 		case string(cleaned) == "aider" || bytes.HasPrefix(cleaned, litAiderSp) || bytes.Contains(cleaned, litAiderColon):
-			return infoByKind(KindAider)
+			info, ok := infoByKind(KindAider)
+			return info, ok, sawSpinner
 		case string(cleaned) == "goose" || bytes.HasPrefix(cleaned, litGooseSp):
-			return infoByKind(KindGoose)
+			info, ok := infoByKind(KindGoose)
+			return info, ok, sawSpinner
 		case string(cleaned) == "amp" || bytes.HasPrefix(cleaned, litAmpSp) || bytes.Contains(cleaned, litAmpCode):
-			return infoByKind(KindAmp)
+			info, ok := infoByKind(KindAmp)
+			return info, ok, sawSpinner
 		case bytes.Contains(cleaned, litCursorAgentD) || bytes.Contains(cleaned, litCursorAgentS):
-			return infoByKind(KindCursor)
+			info, ok := infoByKind(KindCursor)
+			return info, ok, sawSpinner
 		}
-		return Info{}, false
+		return Info{}, false, sawSpinner
 	}
 	cleaned := strings.ToLower(cleanedOrig)
 	switch {
 	case strings.Contains(cleaned, "claude code") || cleaned == "claude" || strings.HasPrefix(cleaned, "claude "):
-		return infoByKind(KindClaude)
+		info, ok := infoByKind(KindClaude)
+		return info, ok, sawSpinner
 	case strings.Contains(cleaned, "openai codex") || cleaned == "codex" || strings.HasPrefix(cleaned, "codex "):
-		return infoByKind(KindCodex)
+		info, ok := infoByKind(KindCodex)
+		return info, ok, sawSpinner
 	case strings.Contains(cleaned, "gemini cli") || cleaned == "gemini" || strings.HasPrefix(cleaned, "gemini ") || strings.HasPrefix(trimmed, "✦"):
-		return infoByKind(KindGemini)
+		info, ok := infoByKind(KindGemini)
+		return info, ok, sawSpinner
 	case strings.Contains(cleaned, "opencode"):
-		return infoByKind(KindOpenCode)
+		info, ok := infoByKind(KindOpenCode)
+		return info, ok, sawSpinner
 	case cleaned == "aider" || strings.HasPrefix(cleaned, "aider ") || strings.Contains(cleaned, "aider:"):
-		return infoByKind(KindAider)
+		info, ok := infoByKind(KindAider)
+		return info, ok, sawSpinner
 	case cleaned == "goose" || strings.HasPrefix(cleaned, "goose "):
-		return infoByKind(KindGoose)
+		info, ok := infoByKind(KindGoose)
+		return info, ok, sawSpinner
 	case cleaned == "amp" || strings.HasPrefix(cleaned, "amp ") || strings.Contains(cleaned, "amp code"):
-		return infoByKind(KindAmp)
+		info, ok := infoByKind(KindAmp)
+		return info, ok, sawSpinner
 	case strings.Contains(cleaned, "cursor-agent") || strings.Contains(cleaned, "cursor agent"):
-		return infoByKind(KindCursor)
+		info, ok := infoByKind(KindCursor)
+		return info, ok, sawSpinner
 	}
-	return Info{}, false
+	return Info{}, false, sawSpinner
 }
 
 // IdentifyFromText detects an agent from distinctive startup banners or status footers.

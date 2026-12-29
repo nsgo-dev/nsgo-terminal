@@ -289,3 +289,53 @@ func BenchmarkVTStreamPipeline(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkSearchTerminalTextPlain(b *testing.B) {
+	text := makeBenchScrollback(2000, true)
+	b.SetBytes(int64(len(text)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		matches, total, err := searchTerminalText(text, "error", false, false, 100)
+		if err != nil || total == 0 || len(matches) == 0 {
+			b.Fatalf("search failed: total=%d err=%v", total, err)
+		}
+	}
+}
+
+func BenchmarkPublishEventFanoutRegistered(b *testing.B) {
+	for _, nClients := range []int{1, 8, 32} {
+		b.Run("clients_"+string(rune('0'+nClients/10))+string(rune('0'+nClients%10)), func(b *testing.B) {
+			srv := &Server{
+				clients: make(map[string]*clientConn, nClients),
+			}
+			for i := 0; i < nClients; i++ {
+				id := protocol.NewClientID()
+				srv.registerClientLocked(&clientConn{
+					id:               id,
+					sessionID:        "session:1",
+					attachedSessions: map[string]bool{"session:1": true},
+					sendCh:           make(chan *protocol.Message, 256),
+				})
+			}
+			ev := protocol.Event{
+				Type:      "block.status_changed",
+				SessionID: "session:1",
+				WindowID:  "window:1",
+				BlockID:   "block:1",
+				Data:      json.RawMessage(`{"state":"working"}`),
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				srv.publishEvent(ev)
+				for _, cc := range srv.clientList {
+					select {
+					case <-cc.sendCh:
+					default:
+					}
+				}
+			}
+		})
+	}
+}

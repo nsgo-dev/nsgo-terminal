@@ -319,6 +319,13 @@ func NewWebSocketControlTransport(conn *websocket.Conn) ControlTransport {
 	}
 }
 
+var wsMsgPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, 1024)
+		return &b
+	},
+}
+
 func (t *wsControlTransport) SendMessage(ctx context.Context, msg *protocol.Message) error {
 	if msg == nil {
 		return errors.New("client: nil message")
@@ -326,16 +333,30 @@ func (t *wsControlTransport) SendMessage(ctx context.Context, msg *protocol.Mess
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	raw, err := segjson.Marshal(msg)
+	bp := wsMsgPool.Get().(*[]byte)
+	raw, err := segjson.Append((*bp)[:0], msg, segjson.EscapeHTML|segjson.SortMapKeys)
 	if err != nil {
+		if cap(raw) <= 64*1024 {
+			*bp = raw[:0]
+			wsMsgPool.Put(bp)
+		}
 		return fmt.Errorf("client: marshal message: %w", err)
 	}
 	if len(raw) > protocol.MaxMessageSize {
+		if cap(raw) <= 64*1024 {
+			*bp = raw[:0]
+			wsMsgPool.Put(bp)
+		}
 		return protocol.ErrMessageTooLarge
 	}
 	t.writeMu.Lock()
-	defer t.writeMu.Unlock()
-	return t.conn.Write(t.ctx, websocket.MessageText, raw)
+	err = t.conn.Write(t.ctx, websocket.MessageText, raw)
+	t.writeMu.Unlock()
+	if cap(raw) <= 64*1024 {
+		*bp = raw[:0]
+		wsMsgPool.Put(bp)
+	}
+	return err
 }
 
 func (t *wsControlTransport) RecvMessage(ctx context.Context) (*protocol.Message, error) {

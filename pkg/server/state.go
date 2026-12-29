@@ -172,16 +172,67 @@ type eventEnvelope struct {
 	ev  protocol.Event
 }
 
+func (s *Server) registerClientLocked(cc *clientConn) {
+	if _, exists := s.clients[cc.id]; exists {
+		for i, cur := range s.clientList {
+			if cur.id == cc.id {
+				s.clientList[i] = cc
+				break
+			}
+		}
+	} else {
+		s.clientList = append(s.clientList, cc)
+	}
+	s.clients[cc.id] = cc
+}
+
+func (s *Server) unregisterClientLocked(id string) {
+	if _, exists := s.clients[id]; !exists {
+		return
+	}
+	delete(s.clients, id)
+	for i, cc := range s.clientList {
+		if cc.id == id {
+			last := len(s.clientList) - 1
+			s.clientList[i] = s.clientList[last]
+			s.clientList[last] = nil
+			s.clientList = s.clientList[:last]
+			break
+		}
+	}
+}
+
 // --- Event Publishing ---
 
 func (s *Server) publishEvent(ev protocol.Event) {
 	ev.Seq = s.eventSeq.Add(1)
 
 	s.mu.RLock()
-	if len(s.clients) == 0 {
+	nClients := len(s.clients)
+	if nClients == 0 {
 		s.mu.RUnlock()
 		return
 	}
+
+	if ev.ClientID != "" {
+		cc, ok := s.clients[ev.ClientID]
+		if !ok {
+			s.mu.RUnlock()
+			return
+		}
+		if ev.Timestamp.IsZero() {
+			ev.Timestamp = time.Now().UTC()
+		}
+		env := &eventEnvelope{ev: ev}
+		env.msg = protocol.Message{
+			Type:  protocol.MessageTypeEvent,
+			Event: &env.ev,
+		}
+		cc.send(&env.msg)
+		s.mu.RUnlock()
+		return
+	}
+
 	if ev.Timestamp.IsZero() {
 		ev.Timestamp = time.Now().UTC()
 	}
@@ -192,17 +243,18 @@ func (s *Server) publishEvent(ev protocol.Event) {
 	}
 	msg := &env.msg
 
-	if ev.ClientID != "" {
-		if cc, ok := s.clients[ev.ClientID]; ok {
-			cc.send(msg)
-		}
-		s.mu.RUnlock()
-		return
-	}
 	sessID := ev.SessionID
-	for _, cc := range s.clients {
-		if cc.attachAll || sessID == "" || cc.sessionID == sessID || cc.attachedSessions[sessID] {
-			cc.send(msg)
+	if len(s.clientList) == nClients {
+		for _, cc := range s.clientList {
+			if cc.attachAll || sessID == "" || cc.sessionID == sessID || cc.attachedSessions[sessID] {
+				cc.send(msg)
+			}
+		}
+	} else {
+		for _, cc := range s.clients {
+			if cc.attachAll || sessID == "" || cc.sessionID == sessID || cc.attachedSessions[sessID] {
+				cc.send(msg)
+			}
 		}
 	}
 	s.mu.RUnlock()
@@ -856,7 +908,8 @@ func decodeParamsMap(raw json.RawMessage) (map[string]any, error) {
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || bytes.Equal(trimmed, []byte("{}")) {
 		return nil, nil
 	}
-	var m map[string]any
+	// Pre-size small map so segmentio/encoding/json does not allocate its default 64-entry map (~4.5 KiB).
+	m := make(map[string]any, 4)
 	if err := segjson.Unmarshal(trimmed, &m); err != nil {
 		return nil, protocol.NewRPCError(protocol.ErrCodeInvalidArgument, fmt.Sprintf("invalid params object: %v", err), nil)
 	}

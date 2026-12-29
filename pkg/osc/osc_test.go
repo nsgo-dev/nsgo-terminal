@@ -264,3 +264,38 @@ func TestMalformedUnterminatedAndOversizedRecovery(t *testing.T) {
 		t.Fatalf("titles = %v, want %v", titles, want)
 	}
 }
+
+func TestBulkVsBytewiseCSIOscBurstParity(t *testing.T) {
+	var b strings.Builder
+	// Mix standard SGR, CSI with intermediate bytes (\x1b[1 q), private CSI (\x1b[?25l),
+	// and >40 OSC events in a single Feed call to exercise the pooled overflow span buffer.
+	for i := 0; i < 48; i++ {
+		b.WriteString("\x1b[38;2;120;180;255m\x1b[?25l\x1b[1 qtext\x1b[0m")
+		b.WriteString("\x1b]0;title-")
+		b.WriteByte(byte('a' + (i % 26)))
+		b.WriteString("\x07")
+		b.WriteString("\x1b]9;4;1;50\x1b\\")
+	}
+	stream := []byte(b.String())
+
+	var bulkTitles, byteTitles []string
+	var bulkProgs, byteProgs []float64
+	pBulk := newTestParser(Callbacks{
+		OnTitle:    func(s string) { bulkTitles = append(bulkTitles, s) },
+		OnProgress: func(st protocol.ProgramStatus) { bulkProgs = append(bulkProgs, *st.Progress) },
+	})
+	pByte := newTestParser(Callbacks{
+		OnTitle:    func(s string) { byteTitles = append(byteTitles, s) },
+		OnProgress: func(st protocol.ProgramStatus) { byteProgs = append(byteProgs, *st.Progress) },
+	})
+
+	pBulk.Feed(stream)
+	feedOneByteAtATime(pByte, stream)
+
+	if !reflect.DeepEqual(bulkTitles, byteTitles) || len(bulkTitles) != 48 {
+		t.Fatalf("title mismatch: bulk=%d byte=%d", len(bulkTitles), len(byteTitles))
+	}
+	if !reflect.DeepEqual(bulkProgs, byteProgs) || len(bulkProgs) != 48 {
+		t.Fatalf("progress mismatch: bulk=%d byte=%d", len(bulkProgs), len(byteProgs))
+	}
+}

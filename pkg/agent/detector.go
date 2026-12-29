@@ -28,7 +28,42 @@ const (
 	explicitGraceWindow = 15 * time.Second
 	progressGraceWindow = 5 * time.Second
 	maxRecentBytes      = 2048
+
+	csiFastOther uint8 = 0
+	csiFastStay  uint8 = 1
+	csiFastEnd   uint8 = 2
 )
+
+var (
+	// Derived strictly from charmbracelet/x/ansi/parser.Table in init().
+	csiFastTable   [256]uint8
+	oscPutTable    [256]bool
+	utf8TrailTable [256]uint8
+)
+
+func init() {
+	for b := 0; b < 256; b++ {
+		bb := byte(b)
+		nextEntry, actEntry := ansiparser.Table.Transition(ansiparser.CsiEntryState, bb)
+		nextParam, actParam := ansiparser.Table.Transition(ansiparser.CsiParamState, bb)
+		if nextEntry == ansiparser.CsiParamState && nextParam == ansiparser.CsiParamState {
+			csiFastTable[b] = csiFastStay
+		} else if nextEntry == ansiparser.GroundState && actEntry == ansiparser.DispatchAction &&
+			nextParam == ansiparser.GroundState && actParam == ansiparser.DispatchAction {
+			csiFastTable[b] = csiFastEnd
+		}
+
+		nextOsc, actOsc := ansiparser.Table.Transition(ansiparser.OscStringState, bb)
+		if (nextOsc == ansiparser.OscStringState && actOsc == ansiparser.PutAction) || bb == 0x9c {
+			oscPutTable[b] = true
+		}
+
+		nextGround, actGround := ansiparser.Table.Transition(ansiparser.GroundState, bb)
+		if nextGround == ansiparser.Utf8State && actGround == ansiparser.CollectAction {
+			utf8TrailTable[b] = utf8TrailingBytes(bb)
+		}
+	}
+}
 
 // Detector fuses explicit OSC 7501 / hook reports, native OSC 9;4 progress,
 // OSC 9/777 notifications, OSC 133 command marks, OSC 0/2 title spinners, bell
@@ -258,7 +293,8 @@ func (d *Detector) FeedTitle(title string) {
 		d.mu.Unlock()
 		return
 	}
-	if info, ok := IdentifyFromTitle(title); ok {
+	info, ok, sawLeadingSpinner := identifyFromTitle(title)
+	if ok {
 		d.activeAgent = info
 		d.hasAgent = true
 	} else if d.hasAgent && isShellTitle(title) {
@@ -292,18 +328,20 @@ func (d *Detector) FeedTitle(title string) {
 	}
 
 	// Claude Code / Codex / Gemini place Braille or star spinner runes in the window title while working.
-	hasSpinner := false
-	for i := 0; i < len(title); {
-		if title[i] < utf8.RuneSelf {
-			i++
-			continue
+	hasSpinner := sawLeadingSpinner
+	if !hasSpinner {
+		for i := 0; i < len(title); {
+			if title[i] < utf8.RuneSelf {
+				i++
+				continue
+			}
+			r, sz := utf8.DecodeRuneInString(title[i:])
+			if isSpinnerRune(r) {
+				hasSpinner = true
+				break
+			}
+			i += sz
 		}
-		r, sz := utf8.DecodeRuneInString(title[i:])
-		if isSpinnerRune(r) {
-			hasSpinner = true
-			break
-		}
-		i += sz
 	}
 
 	var nextState string
@@ -665,40 +703,75 @@ func (d *Detector) appendStrippedLocked(raw []byte) bool {
 		}
 
 		if state == ansiparser.GroundState {
-			start := i
-			for i < n && raw[i] >= 0x20 && raw[i] < 0x7f {
-				i++
-			}
-			if i > start {
-				buf = appendRecentChunk(buf, raw[start:i], maxSlack)
-				appended = true
-			}
-			if i >= n {
-				break
-			}
-
-			b := raw[i]
-			i++
-			nextState, action := ansiparser.Table.Transition(ansiparser.GroundState, b)
-			switch {
-			case action == ansiparser.CollectAction && nextState == ansiparser.Utf8State:
-				rem := utf8TrailingBytes(b)
-				if int(rem) <= n-i {
-					buf = appendRecentChunk(buf, raw[i-1:i+int(rem)], maxSlack)
-					appended = true
-					i += int(rem)
-					state = ansiparser.GroundState
-				} else {
-					if len(buf) >= maxSlack {
-						buf = compactRecentBuf(buf)
+			for i < n {
+				// Bulk-scan contiguous printable ASCII and complete in-chunk UTF-8 runs.
+				start := i
+				for i < n {
+					b := raw[i]
+					if b >= 0x20 && b < 0x7f {
+						i++
+						continue
 					}
-					buf = append(buf, b)
-					appended = true
-					state = ansiparser.Utf8State
-					utf8Rem = rem
+					if b < 0xC2 {
+						break
+					}
+					rem := int(utf8TrailTable[b])
+					if rem == 0 || i+1+rem > n {
+						break
+					}
+					i += 1 + rem
 				}
-			case action == ansiparser.ExecuteAction:
-				if b == '\n' || b == '\r' {
+				if i > start {
+					seg := raw[start:i]
+					if len(buf)+len(seg) <= maxSlack {
+						buf = append(buf, seg...)
+					} else {
+						buf = appendRecentChunk(buf, seg, maxSlack)
+					}
+					appended = true
+					if i >= n {
+						break
+					}
+				}
+
+				b := raw[i]
+				// Fast-skip common CSI and OSC sequences directly in GroundState using
+				// transitions derived from charmbracelet/x/ansi/parser.Table.
+				if b == 0x1b && i+1 < n {
+					next := raw[i+1]
+					if next == '[' {
+						j := i + 2
+						for j < n && csiFastTable[raw[j]] == csiFastStay {
+							j++
+						}
+						if j < n && csiFastTable[raw[j]] == csiFastEnd {
+							i = j + 1
+							continue
+						}
+					} else if next == ']' {
+						j := i + 2
+						for j < n && oscPutTable[raw[j]] {
+							j++
+						}
+						if j < n {
+							if raw[j] == 0x07 || raw[j] == 0x18 || raw[j] == 0x1a {
+								i = j + 1
+								continue
+							}
+							if raw[j] == 0x1b && j+1 < n && raw[j+1] == '\\' {
+								i = j + 2
+								continue
+							}
+						}
+					}
+				}
+
+				// Collapse consecutive CR/LF runs inline without leaving GroundState.
+				if b == '\r' || b == '\n' {
+					i++
+					for i < n && (raw[i] == '\r' || raw[i] == '\n') {
+						i++
+					}
 					if len(buf) == 0 || buf[len(buf)-1] != '\n' {
 						if len(buf) >= maxSlack {
 							buf = compactRecentBuf(buf)
@@ -706,16 +779,42 @@ func (d *Detector) appendStrippedLocked(raw []byte) bool {
 						buf = append(buf, '\n')
 						appended = true
 					}
-				} else if b == '\t' {
-					if len(buf) >= maxSlack {
-						buf = compactRecentBuf(buf)
-					}
-					buf = append(buf, '\t')
-					appended = true
+					continue
 				}
-				state = nextState
-			default:
-				state = nextState
+
+				i++
+				nextState, action := ansiparser.Table.Transition(ansiparser.GroundState, b)
+				switch {
+				case action == ansiparser.CollectAction && nextState == ansiparser.Utf8State:
+					rem := utf8TrailingBytes(b)
+					if int(rem) <= n-i {
+						buf = appendRecentChunk(buf, raw[i-1:i+int(rem)], maxSlack)
+						appended = true
+						i += int(rem)
+					} else {
+						if len(buf) >= maxSlack {
+							buf = compactRecentBuf(buf)
+						}
+						buf = append(buf, b)
+						appended = true
+						state = ansiparser.Utf8State
+						utf8Rem = rem
+					}
+				case action == ansiparser.ExecuteAction:
+					if b == '\t' {
+						if len(buf) >= maxSlack {
+							buf = compactRecentBuf(buf)
+						}
+						buf = append(buf, '\t')
+						appended = true
+					}
+					state = nextState
+				default:
+					state = nextState
+				}
+				if state != ansiparser.GroundState {
+					break
+				}
 			}
 			continue
 		}

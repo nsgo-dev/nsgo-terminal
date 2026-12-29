@@ -79,6 +79,7 @@ type Server struct {
 	sessionOrder    []string
 	blocks          map[string]*blockEntry
 	clients         map[string]*clientConn
+	clientList      []*clientConn
 	deviceDataConns map[string]map[io.Closer]struct{}
 	hosts           map[string]protocol.HostConfig
 	tickets         map[string]*streamTicket
@@ -695,7 +696,7 @@ func (s *Server) serveControlStream(
 
 	if cc.authed {
 		s.mu.Lock()
-		s.clients[cc.id] = cc
+		s.registerClientLocked(cc)
 		s.mu.Unlock()
 	}
 
@@ -733,10 +734,9 @@ func (s *Server) serveControlStream(
 		close(stopWatch)
 		cancelConn()
 		closeConn()
-		<-writeDone
 
 		s.mu.Lock()
-		delete(s.clients, cc.id)
+		s.unregisterClientLocked(cc.id)
 		var owned []*TerminalBlock
 		for _, blk := range s.blocks {
 			if tb, ok := blk.runtime.(*TerminalBlock); ok && tb.Owner() == cc.id {
@@ -748,6 +748,8 @@ func (s *Server) serveControlStream(
 			tb.SetOwner("")
 		}
 		s.closeClientTunnels(cc.id)
+
+		<-writeDone
 	}()
 
 	handleMsg := func(msg *protocol.Message) {

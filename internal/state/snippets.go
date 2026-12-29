@@ -206,9 +206,15 @@ func FormatDroppedPaths(uris []string) string {
 		path := raw
 		if strings.HasPrefix(raw, "file://") {
 			rest := raw[len("file://"):]
-			// Fast path for local file:///path without percent-encoding or query/fragment.
-			if strings.HasPrefix(rest, "/") && strings.IndexAny(rest, "%?#") < 0 {
-				path = rest
+			// Fast path for local file:///path without query/fragment (avoids full url.URL allocation).
+			if strings.HasPrefix(rest, "/") && strings.IndexAny(rest, "?#") < 0 {
+				if strings.IndexByte(rest, '%') < 0 {
+					path = rest
+				} else if unescaped, err := url.PathUnescape(rest); err == nil {
+					path = unescaped
+				} else {
+					path = rest
+				}
 				if len(path) >= 3 && path[0] == '/' && path[2] == ':' {
 					path = path[1:] // file:///C:/dir is C:/dir on Windows.
 				}
