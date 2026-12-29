@@ -3,12 +3,12 @@ package agent
 import (
 	"bytes"
 	"cmp"
-	"math/bits"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
 
+	ansiparser "github.com/charmbracelet/x/ansi/parser"
 	"github.com/cloudflare/ahocorasick"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
 )
@@ -44,8 +44,9 @@ type Detector struct {
 	status        protocol.ProgramStatus
 	hasEmitted    bool
 
-	// Lightweight streaming ANSI stripper state for FeedOutput.
-	ansiState uint8
+	// Streaming DEC ANSI stripper state backed by charmbracelet/x/ansi/parser.
+	ansiState ansiparser.State
+	utf8Rem   uint8
 	recentBuf []byte
 	lowerBuf  []byte
 }
@@ -98,7 +99,8 @@ func (d *Detector) FeedExplicitStatus(st protocol.ProgramStatus) {
 			d.activeAgent = Info{}
 			d.hasAgent = false
 			d.recentBuf = d.recentBuf[:0]
-			d.ansiState = ansiGround
+			d.ansiState = ansiparser.GroundState
+			d.utf8Rem = 0
 			st.ID = ""
 			st.Label = ""
 			clearedNative = true
@@ -137,7 +139,8 @@ func (d *Detector) FeedExplicitStatus(st protocol.ProgramStatus) {
 
 	if st.App == string(KindCodex) {
 		d.recentBuf = d.recentBuf[:0]
-		d.ansiState = ansiGround
+		d.ansiState = ansiparser.GroundState
+		d.utf8Rem = 0
 	}
 	if st.State == protocol.ProgramStateIdle || st.App == string(KindCodex) {
 		d.explicitUntil = time.Time{}
@@ -217,17 +220,14 @@ func (d *Detector) FeedNotification(n protocol.TerminalNotification) {
 		return
 	}
 
-	lower := strings.ToLower(combined)
+	nmask := matchNotifMaskString(combined)
 	var nextState string
 	switch {
-	case containsAny(lower,
-		"permission", "approval", "approve", "confirm", "waiting for", "needs your",
-		"input required", "attention", "action required", "allow",
-	):
+	case nmask&notifBitBlocked != 0:
 		nextState = protocol.ProgramStateBlocked
-	case containsAny(lower, "error", "failed", "failure", "exception"):
+	case nmask&notifBitError != 0:
 		nextState = protocol.ProgramStateError
-	case containsAny(lower, "done", "complete", "finished", "ready", "responded"):
+	case nmask&notifBitDone != 0:
 		nextState = protocol.ProgramStateDone
 	case d.hasAgent:
 		// An agent ringing an attention notification without explicit "done" normally wants user input.
@@ -267,7 +267,8 @@ func (d *Detector) FeedTitle(title string) {
 		d.hasAgent = false
 		d.activeAgent = Info{}
 		d.recentBuf = d.recentBuf[:0]
-		d.ansiState = ansiGround
+		d.ansiState = ansiparser.GroundState
+		d.utf8Rem = 0
 		if d.nativeCodexLocked() || (now.After(d.explicitUntil) && d.status.State != protocol.ProgramStateIdle) {
 			st := protocol.ProgramStatus{State: protocol.ProgramStateIdle, UpdatedAt: now}
 			cb, emit := d.commitLocked(st)
@@ -600,14 +601,18 @@ func statusEquivalent(a, b protocol.ProgramStatus) bool {
 	return true
 }
 
-// Fast streaming ANSI escape stripper (ground / ESC / CSI / OSC / OSC-ESC).
-const (
-	ansiGround uint8 = iota
-	ansiESC
-	ansiCSI
-	ansiOSC
-	ansiOSCESC
-)
+func utf8TrailingBytes(lead byte) uint8 {
+	switch {
+	case lead >= 0xC2 && lead <= 0xDF:
+		return 1
+	case lead >= 0xE0 && lead <= 0xEF:
+		return 2
+	case lead >= 0xF0 && lead <= 0xF4:
+		return 3
+	default:
+		return 0
+	}
+}
 
 func compactRecentBuf(buf []byte) []byte {
 	if len(buf) <= maxRecentBytes {
@@ -621,77 +626,78 @@ func compactRecentBuf(buf []byte) []byte {
 	return append(buf[:0], buf[trim:]...)
 }
 
+func appendRecentChunk(buf, seg []byte, maxSlack int) []byte {
+	if len(seg) >= maxRecentBytes {
+		trim := len(seg) - maxRecentBytes
+		for trim < len(seg) && !utf8.RuneStart(seg[trim]) {
+			trim++
+		}
+		return append(buf[:0], seg[trim:]...)
+	}
+	if len(buf)+len(seg) > maxSlack {
+		buf = compactRecentBuf(buf)
+	}
+	return append(buf, seg...)
+}
+
 func (d *Detector) appendStrippedLocked(raw []byte) bool {
 	appended := false
 	state := d.ansiState
+	utf8Rem := d.utf8Rem
 	buf := d.recentBuf
 	i := 0
 	n := len(raw)
 	const maxSlack = maxRecentBytes * 8
+
 	for i < n {
-		switch state {
-		case ansiGround:
-			const (
-				sp8 = 0x2020202020202020
-				hi8 = 0x8080808080808080
-			)
-			for i < n {
-				start := i
-				for i+8 <= n {
-					w := uint64(raw[i]) | uint64(raw[i+1])<<8 | uint64(raw[i+2])<<16 | uint64(raw[i+3])<<24 |
-						uint64(raw[i+4])<<32 | uint64(raw[i+5])<<40 | uint64(raw[i+6])<<48 | uint64(raw[i+7])<<56
-					if z := (w - sp8) & ^w & hi8; z != 0 {
-						i += bits.TrailingZeros64(z) >> 3
-						break
-					}
-					i += 8
-				}
-				for i < n && raw[i] >= 0x20 {
-					i++
-				}
-				if i > start {
-					seg := raw[start:i]
-					appended = true
-					if len(seg) >= maxRecentBytes {
-						trim := len(seg) - maxRecentBytes
-						for trim < len(seg) && !utf8.RuneStart(seg[trim]) {
-							trim++
-						}
-						buf = append(buf[:0], seg[trim:]...)
-					} else {
-						if len(buf)+len(seg) > maxSlack {
-							buf = compactRecentBuf(buf)
-						}
-						buf = append(buf, seg...)
-					}
-				}
-				if i >= n {
-					break
-				}
-				b := raw[i]
+		if state == ansiparser.Utf8State {
+			take := min(int(utf8Rem), n-i)
+			if take > 0 {
+				buf = appendRecentChunk(buf, raw[i:i+take], maxSlack)
+				appended = true
+				i += take
+				utf8Rem -= uint8(take)
+			}
+			if utf8Rem == 0 {
+				state = ansiparser.GroundState
+			}
+			continue
+		}
+
+		if state == ansiparser.GroundState {
+			start := i
+			for i < n && raw[i] >= 0x20 && raw[i] < 0x7f {
 				i++
-				if b == 0x1b {
-					// Fast inline CSI skip (\x1b[...<final>) without state-machine bounce.
-					if i < n && raw[i] == '[' {
-						i++
-						found := false
-						for i < n {
-							c := raw[i]
-							i++
-							if c >= 0x40 && c <= 0x7e {
-								found = true
-								break
-							}
-						}
-						if !found {
-							state = ansiCSI
-							break
-						}
-						continue
+			}
+			if i > start {
+				buf = appendRecentChunk(buf, raw[start:i], maxSlack)
+				appended = true
+			}
+			if i >= n {
+				break
+			}
+
+			b := raw[i]
+			i++
+			nextState, action := ansiparser.Table.Transition(ansiparser.GroundState, b)
+			switch {
+			case action == ansiparser.CollectAction && nextState == ansiparser.Utf8State:
+				rem := utf8TrailingBytes(b)
+				if int(rem) <= n-i {
+					buf = appendRecentChunk(buf, raw[i-1:i+int(rem)], maxSlack)
+					appended = true
+					i += int(rem)
+					state = ansiparser.GroundState
+				} else {
+					if len(buf) >= maxSlack {
+						buf = compactRecentBuf(buf)
 					}
-					state = ansiESC
-					break
+					buf = append(buf, b)
+					appended = true
+					state = ansiparser.Utf8State
+					utf8Rem = rem
 				}
+			case action == ansiparser.ExecuteAction:
 				if b == '\n' || b == '\r' {
 					if len(buf) == 0 || buf[len(buf)-1] != '\n' {
 						if len(buf) >= maxSlack {
@@ -707,53 +713,40 @@ func (d *Detector) appendStrippedLocked(raw []byte) bool {
 					buf = append(buf, '\t')
 					appended = true
 				}
-			}
-		case ansiESC:
-			b := raw[i]
-			i++
-			switch b {
-			case '[':
-				state = ansiCSI
-			case ']':
-				state = ansiOSC
+				state = nextState
 			default:
-				state = ansiGround
+				state = nextState
 			}
-		case ansiCSI:
-			for i < n {
-				b := raw[i]
-				i++
-				if b >= 0x40 && b <= 0x7e {
-					state = ansiGround
-					break
-				}
-			}
-		case ansiOSC:
-			for i < n {
-				b := raw[i]
-				i++
-				if b == 0x07 {
-					state = ansiGround
-					break
-				}
-				if b == 0x1b {
-					state = ansiOSCESC
-					break
-				}
-			}
-		case ansiOSCESC:
+			continue
+		}
+
+		// Non-ground escape / CSI / OSC / DCS / APC / PM / SOS states driven by DEC ANSI table.
+		for i < n {
 			b := raw[i]
 			i++
-			if b == '\\' {
-				state = ansiGround
-			} else if b == ']' {
-				state = ansiOSC
-			} else {
-				state = ansiGround
+			if state == ansiparser.OscStringState && b == 0x9c {
+				continue
+			}
+			nextState, action := ansiparser.Table.Transition(state, b)
+			if nextState == ansiparser.Utf8State && action == ansiparser.CollectAction {
+				if len(buf) >= maxSlack {
+					buf = compactRecentBuf(buf)
+				}
+				buf = append(buf, b)
+				appended = true
+				state = ansiparser.Utf8State
+				utf8Rem = utf8TrailingBytes(b)
+				break
+			}
+			state = nextState
+			if state == ansiparser.GroundState {
+				break
 			}
 		}
 	}
+
 	d.ansiState = state
+	d.utf8Rem = utf8Rem
 	d.recentBuf = compactRecentBuf(buf)
 	return appended
 }
@@ -805,7 +798,37 @@ const (
 	cueBitDone
 )
 
+const (
+	notifBitBlocked uint16 = 1 << iota
+	notifBitError
+	notifBitDone
+)
+
 var (
+	notifMatcher, notifBits = buildACMatcher([]acPattern{
+		{"permission", notifBitBlocked},
+		{"approval", notifBitBlocked},
+		{"approve", notifBitBlocked},
+		{"confirm", notifBitBlocked},
+		{"waiting for", notifBitBlocked},
+		{"needs your", notifBitBlocked},
+		{"input required", notifBitBlocked},
+		{"attention", notifBitBlocked},
+		{"action required", notifBitBlocked},
+		{"allow", notifBitBlocked},
+
+		{"error", notifBitError},
+		{"failed", notifBitError},
+		{"failure", notifBitError},
+		{"exception", notifBitError},
+
+		{"done", notifBitDone},
+		{"complete", notifBitDone},
+		{"finished", notifBitDone},
+		{"ready", notifBitDone},
+		{"responded", notifBitDone},
+	})
+
 	bannerMatcher, bannerBits = buildACMatcher([]acPattern{
 		{"claude code", bannerBitClaude},
 		{"welcome to claude", bannerBitClaude},
@@ -906,29 +929,25 @@ func matchCueMaskLower(lower []byte) uint16 {
 	return mask
 }
 
-func lastIndexNLBytes(b []byte) int {
-	const (
-		lo8 = 0x0101010101010101
-		hi8 = 0x8080808080808080
-		nl8 = 0x0a0a0a0a0a0a0a0a
-	)
-	i := len(b)
-	for i >= 8 {
-		i -= 8
-		w := uint64(b[i]) | uint64(b[i+1])<<8 | uint64(b[i+2])<<16 | uint64(b[i+3])<<24 |
-			uint64(b[i+4])<<32 | uint64(b[i+5])<<40 | uint64(b[i+6])<<48 | uint64(b[i+7])<<56
-		x := w ^ nl8
-		if z := (x - lo8) & ^x & hi8; z != 0 {
-			return i + 7 - (bits.LeadingZeros64(z) >> 3)
-		}
+func matchNotifMaskString(s string) uint16 {
+	if len(s) == 0 {
+		return 0
 	}
-	for i > 0 {
-		i--
-		if b[i] == '\n' {
-			return i
-		}
+	var stack [512]byte
+	var lower []byte
+	if len(s) <= len(stack) {
+		lower = toLowerASCIIBytes(stack[:], s)
+	} else {
+		lower = toLowerASCIIBytes(make([]byte, len(s)), s)
 	}
-	return -1
+	if !notifMatcher.Contains(lower) {
+		return 0
+	}
+	var mask uint16
+	for _, idx := range notifMatcher.MatchThreadSafe(lower) {
+		mask |= notifBits[idx]
+	}
+	return mask
 }
 
 // classifyAgentOutputBytes inspects the most recent plain-text terminal tail for
@@ -938,7 +957,7 @@ func classifyAgentOutputBytes(kind Kind, tail []byte, curState string) (string, 
 	var recent [8][]byte
 	recentCount := 0
 	for end := len(tail); end >= 0 && recentCount < 8; {
-		nl := lastIndexNLBytes(tail[:end])
+		nl := bytes.LastIndexByte(tail[:end], '\n')
 		ln := bytes.TrimSpace(tail[nl+1 : end])
 		if len(ln) > 0 {
 			recent[recentCount] = ln
@@ -1017,13 +1036,4 @@ func classifyAgentOutputBytes(kind Kind, tail []byte, curState string) (string, 
 	}
 
 	return "", ""
-}
-
-func containsAny(s string, needles ...string) bool {
-	for _, n := range needles {
-		if strings.Contains(s, n) {
-			return true
-		}
-	}
-	return false
 }

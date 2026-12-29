@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"html"
 	"io"
-	"math/bits"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -27,6 +26,7 @@ import (
 	"github.com/nsgo-dev/nsgo-terminal/pkg/shellint"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/sysinfo"
 	"github.com/nsgo-dev/nsgo/base/terminal"
+	segjson "github.com/segmentio/encoding/json"
 )
 
 const (
@@ -261,7 +261,7 @@ func (b *TerminalBlock) emit(typ string, payload any) {
 	}
 	var raw json.RawMessage
 	if payload != nil {
-		if encoded, err := json.Marshal(payload); err == nil {
+		if encoded, err := segjson.Marshal(payload); err == nil {
 			raw = encoded
 		}
 	}
@@ -525,7 +525,6 @@ func (b *TerminalBlock) ExecInPane(ctx context.Context, command string, timeout 
 		return "", 1, errInputRefused
 	}
 
-	endRe := regexp.MustCompile(regexp.QuoteMeta(endPrefix) + `(\d+)__`)
 	ticker := time.NewTicker(40 * time.Millisecond)
 	defer ticker.Stop()
 
@@ -533,17 +532,15 @@ func (b *TerminalBlock) ExecInPane(ctx context.Context, command string, timeout 
 		text := strings.ReplaceAll(b.term.Text(), "\r\n", "\n")
 		if bIdx := strings.LastIndex(text, beginMark); bIdx >= 0 {
 			after := text[bIdx+len(beginMark):]
-			if loc := endRe.FindStringSubmatchIndex(after); loc != nil {
-				codeStr := after[loc[2]:loc[3]]
-				ec := 0
-				for _, ch := range codeStr {
-					if ch >= '0' && ch <= '9' {
-						ec = ec*10 + int(ch-'0')
+			if eIdx := strings.Index(after, endPrefix); eIdx >= 0 {
+				rest := after[eIdx+len(endPrefix):]
+				if closeIdx := strings.Index(rest, "__"); closeIdx > 0 {
+					if ec, err := strconv.Atoi(rest[:closeIdx]); err == nil && ec >= 0 {
+						body := strings.TrimPrefix(after[:eIdx], "\n")
+						body = strings.TrimSuffix(body, "\n")
+						return body, ec, nil
 					}
 				}
-				body := strings.TrimPrefix(after[:loc[0]], "\n")
-				body = strings.TrimSuffix(body, "\n")
-				return body, ec, nil
 			}
 		}
 		b.mu.RLock()
@@ -569,31 +566,6 @@ func (b *TerminalBlock) ScrollbackTail(maxLines, maxBytes int) string {
 	return scrollbackTailFromText(b.term.Text(), maxLines, maxBytes)
 }
 
-func lastIndexNLString(s string) int {
-	const (
-		lo8 = 0x0101010101010101
-		hi8 = 0x8080808080808080
-		nl8 = 0x0a0a0a0a0a0a0a0a
-	)
-	i := len(s)
-	for i >= 8 {
-		i -= 8
-		w := uint64(s[i]) | uint64(s[i+1])<<8 | uint64(s[i+2])<<16 | uint64(s[i+3])<<24 |
-			uint64(s[i+4])<<32 | uint64(s[i+5])<<40 | uint64(s[i+6])<<48 | uint64(s[i+7])<<56
-		x := w ^ nl8
-		if z := (x - lo8) & ^x & hi8; z != 0 {
-			return i + 7 - (bits.LeadingZeros64(z) >> 3)
-		}
-	}
-	for i > 0 {
-		i--
-		if s[i] == '\n' {
-			return i
-		}
-	}
-	return -1
-}
-
 func scrollbackTailFromText(raw string, maxLines, maxBytes int) string {
 	if raw == "" {
 		return ""
@@ -606,7 +578,7 @@ func scrollbackTailFromText(raw string, maxLines, maxBytes int) string {
 	cur := len(raw)
 
 	for {
-		nl := lastIndexNLString(raw[:cur])
+		nl := strings.LastIndexByte(raw[:cur], '\n')
 		start := nl + 1
 		end := cur
 		if end < len(raw) && end > start && raw[end-1] == '\r' {
@@ -998,7 +970,7 @@ func (b *TerminalBlock) Format(params client.TerminalFormatParams) client.Termin
 	case "json":
 		plain := sliceLines(b.term.Text(), rows, params.Scrollback, params.Lines, params.Trim)
 		lines := strings.Split(plain, "\n")
-		encoded, _ := json.Marshal(map[string]any{
+		encoded, _ := segjson.Marshal(map[string]any{
 			"cols":  cols,
 			"rows":  rows,
 			"lines": lines,
@@ -1044,7 +1016,7 @@ func sliceLines(text string, rows int, scrollback bool, maxLines int, trim bool)
 		cur := len(text)
 
 		for len(spans) < limit {
-			nl := lastIndexNLString(text[:cur])
+			nl := strings.LastIndexByte(text[:cur], '\n')
 			start := nl + 1
 			end := cur
 			if end < len(text) && end > start && text[end-1] == '\r' {
@@ -1114,7 +1086,7 @@ func sliceLines(text string, rows int, scrollback bool, maxLines int, trim bool)
 	cur := len(text)
 	lastLineEnd := -1
 	for {
-		nl := lastIndexNLString(text[:cur])
+		nl := strings.LastIndexByte(text[:cur], '\n')
 		start := nl + 1
 		end := cur
 		if end < len(text) && end > start && text[end-1] == '\r' {
@@ -1668,7 +1640,7 @@ func searchTerminalText(text, query string, useRegex, caseSensitive bool, limit 
 		asciiFold = isASCIIString(needle)
 	}
 
-	// Whole-text SIMD/SWAR jumping fast path for non-empty plain ASCII searches.
+	// Whole-text stdlib SIMD jumping fast path for non-empty plain ASCII searches.
 	if re == nil && len(needle) > 0 && (caseSensitive || asciiFold) {
 		matches := make([]map[string]any, 0, min(limit, 32))
 		if strings.IndexByte(needle, '\n') >= 0 {
@@ -1682,13 +1654,13 @@ func searchTerminalText(text, query string, useRegex, caseSensitive bool, limit 
 			if caseSensitive {
 				rel = strings.Index(text[pos:], needle)
 			} else {
-				rel = indexFoldASCIISWAR(text[pos:], needle)
+				rel = indexFoldASCII(text[pos:], needle)
 			}
 			if rel < 0 {
 				break
 			}
 			matchIdx := pos + rel
-			nlBefore := lastIndexNLString(text[pos:matchIdx])
+			nlBefore := strings.LastIndexByte(text[pos:matchIdx], '\n')
 			var lineStart int
 			if nlBefore >= 0 {
 				lineStart = pos + nlBefore + 1
@@ -1737,7 +1709,7 @@ func searchTerminalText(text, query string, useRegex, caseSensitive bool, limit 
 		case caseSensitive:
 			matched = strings.Contains(line, needle)
 		case asciiFold:
-			matched = indexFoldASCIISWAR(line, needle) >= 0
+			matched = indexFoldASCII(line, needle) >= 0
 		default:
 			matched = strings.Contains(strings.ToLower(line), needle)
 		}
@@ -1775,9 +1747,9 @@ func lowerASCIIByte(b byte) byte {
 	return b
 }
 
-// indexFoldASCIISWAR finds the first index of lowerNeedle (which must be non-empty lowercase ASCII)
-// in s using ASCII case folding and 8-byte SWAR scanning without allocating.
-func indexFoldASCIISWAR(s, lowerNeedle string) int {
+// indexFoldASCII finds the first index of lowerNeedle (which must be non-empty lowercase ASCII)
+// in s using stdlib SIMD strings.IndexByte and strings.EqualFold without allocating.
+func indexFoldASCII(s, lowerNeedle string) int {
 	nLen := len(lowerNeedle)
 	if nLen == 0 {
 		return 0
@@ -1785,24 +1757,16 @@ func indexFoldASCIISWAR(s, lowerNeedle string) int {
 	if nLen > len(s) {
 		return -1
 	}
-	b0 := lowerNeedle[0]
-	last := len(s) - nLen
-	if b0 < 'a' || b0 > 'z' {
-		// First byte is case-invariant; jump via SIMD IndexByte.
-		for i := 0; i <= last; {
-			off := strings.IndexByte(s[i:last+1], b0)
+	lo := lowerNeedle[0]
+	limit := len(s) - nLen + 1
+	if lo < 'a' || lo > 'z' {
+		for i := 0; i < limit; {
+			off := strings.IndexByte(s[i:limit], lo)
 			if off < 0 {
 				return -1
 			}
 			pos := i + off
-			matched := true
-			for j := 1; j < nLen; j++ {
-				if lowerASCIIByte(s[pos+j]) != lowerNeedle[j] {
-					matched = false
-					break
-				}
-			}
-			if matched {
+			if nLen == 1 || strings.EqualFold(s[pos:pos+nLen], lowerNeedle) {
 				return pos
 			}
 			i = pos + 1
@@ -1810,55 +1774,31 @@ func indexFoldASCIISWAR(s, lowerNeedle string) int {
 		return -1
 	}
 
-	const (
-		lo8     = 0x0101010101010101
-		hi8     = 0x8080808080808080
-		caseBit = 0x2020202020202020
-	)
-	pat := uint64(b0) * lo8
-	upper0 := b0 - ('a' - 'A')
-	limit := last + 1
+	hi := lo - ('a' - 'A')
+	const chunkSize = 4096
 	for i := 0; i < limit; {
-		if i+8 <= limit {
-			w := uint64(s[i]) | uint64(s[i+1])<<8 | uint64(s[i+2])<<16 | uint64(s[i+3])<<24 |
-				uint64(s[i+4])<<32 | uint64(s[i+5])<<40 | uint64(s[i+6])<<48 | uint64(s[i+7])<<56
-			x := (w | caseBit) ^ pat
-			z := (x - lo8) & ^x & hi8
-			if z == 0 {
-				i += 8
-				continue
-			}
-			for z != 0 {
-				pos := i + (bits.TrailingZeros64(z) >> 3)
-				matched := true
-				for j := 1; j < nLen; j++ {
-					if lowerASCIIByte(s[pos+j]) != lowerNeedle[j] {
-						matched = false
-						break
-					}
-				}
-				if matched {
-					return pos
-				}
-				z &= z - 1
-			}
-			i += 8
+		end := min(i+chunkSize, limit)
+		win := s[i:end]
+		loIdx := strings.IndexByte(win, lo)
+		var hiIdx int
+		if loIdx >= 0 {
+			hiIdx = strings.IndexByte(win[:loIdx], hi)
+		} else {
+			hiIdx = strings.IndexByte(win, hi)
+		}
+		off := loIdx
+		if hiIdx >= 0 {
+			off = hiIdx
+		}
+		if off < 0 {
+			i = end
 			continue
 		}
-		c := s[i]
-		if c == b0 || c == upper0 {
-			matched := true
-			for j := 1; j < nLen; j++ {
-				if lowerASCIIByte(s[i+j]) != lowerNeedle[j] {
-					matched = false
-					break
-				}
-			}
-			if matched {
-				return i
-			}
+		pos := i + off
+		if nLen == 1 || strings.EqualFold(s[pos:pos+nLen], lowerNeedle) {
+			return pos
 		}
-		i++
+		i = pos + 1
 	}
 	return -1
 }

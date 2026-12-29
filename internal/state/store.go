@@ -2,7 +2,6 @@ package state
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -23,6 +22,7 @@ import (
 	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
 	"github.com/nsgo-dev/nsgo/base/terminal"
 	"github.com/nsgo-dev/nsgo/core"
+	segjson "github.com/segmentio/encoding/json"
 )
 
 // SidebarTab selects the sidebar mode.
@@ -1181,7 +1181,7 @@ func (s *Store) handleRemoteEvent(ev protocol.Event) {
 			return
 		}
 		var st protocol.ProgramStatus
-		if err := json.Unmarshal(ev.Data, &st); err == nil {
+		if err := segjson.Unmarshal(ev.Data, &st); err == nil {
 			s.UpdateBlockStatus(ev.BlockID, st)
 		}
 	case "block.queue_changed":
@@ -1193,7 +1193,7 @@ func (s *Store) handleRemoteEvent(ev protocol.Event) {
 			return
 		}
 		var msg protocol.AgentMessage
-		if err := json.Unmarshal(ev.Data, &msg); err == nil && msg.Text != "" {
+		if err := segjson.Unmarshal(ev.Data, &msg); err == nil && msg.Text != "" {
 			s.AddAgentMessage(msg)
 		}
 	case "block.title_changed", "terminal.title":
@@ -1201,7 +1201,7 @@ func (s *Store) handleRemoteEvent(ev protocol.Event) {
 			var payload struct {
 				Title string `json:"title"`
 			}
-			if err := json.Unmarshal(ev.Data, &payload); err == nil && payload.Title != "" && blk.Title != payload.Title {
+			if err := segjson.Unmarshal(ev.Data, &payload); err == nil && payload.Title != "" && blk.Title != payload.Title {
 				blk.Title = payload.Title
 				s.bumpStatus()
 			}
@@ -1211,7 +1211,7 @@ func (s *Store) handleRemoteEvent(ev protocol.Event) {
 			var payload struct {
 				Pwd string `json:"pwd"`
 			}
-			if err := json.Unmarshal(ev.Data, &payload); err == nil && payload.Pwd != "" && blk.Pwd != payload.Pwd {
+			if err := segjson.Unmarshal(ev.Data, &payload); err == nil && payload.Pwd != "" && blk.Pwd != payload.Pwd {
 				blk.Pwd = payload.Pwd
 				s.bumpStatus()
 			}
@@ -1221,7 +1221,7 @@ func (s *Store) handleRemoteEvent(ev protocol.Event) {
 			return
 		}
 		var n protocol.TerminalNotification
-		if err := json.Unmarshal(ev.Data, &n); err == nil {
+		if err := segjson.Unmarshal(ev.Data, &n); err == nil {
 			msg := n.Body
 			if n.Title != "" && msg != "" {
 				msg = n.Title + ": " + msg
@@ -1246,7 +1246,7 @@ func (s *Store) handleRemoteEvent(ev protocol.Event) {
 			ExitCode int `json:"exit_code"`
 		}
 		if len(ev.Data) > 0 {
-			_ = json.Unmarshal(ev.Data, &payload)
+			_ = segjson.Unmarshal(ev.Data, &payload)
 		}
 		s.handleBlockExit(ev.BlockID, payload.ExitCode)
 	case protocol.EventPairingRequested:
@@ -1254,7 +1254,7 @@ func (s *Store) handleRemoteEvent(ev protocol.Event) {
 		msg := tr.ConfirmPairing
 		if len(ev.Data) > 0 {
 			var req protocol.PendingPairRequest
-			if err := json.Unmarshal(ev.Data, &req); err == nil && req.DeviceName != "" {
+			if err := segjson.Unmarshal(ev.Data, &req); err == nil && req.DeviceName != "" {
 				if req.Code != "" {
 					msg = fmt.Sprintf("%s %s (%s)", tr.PairRequestFrom, req.DeviceName, req.Code)
 				} else {

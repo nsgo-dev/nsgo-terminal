@@ -2,7 +2,6 @@ package state
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"runtime"
 	"sync"
@@ -11,6 +10,7 @@ import (
 	"github.com/nsgo-dev/nsgo-terminal/pkg/client"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
 	"github.com/nsgo-dev/nsgo/base/terminal"
+	segjson "github.com/segmentio/encoding/json"
 )
 
 // ClientBackend connects to a remote or daemon Weft server via pkg/client + MirrorConn.
@@ -314,7 +314,7 @@ func (b *ClientBackend) SyncRawCall(ctx context.Context, method, sessionID strin
 		return nil, nil
 	}
 	var out any
-	if err := json.Unmarshal(raw, &out); err != nil {
+	if err := segjson.Unmarshal(raw, &out); err != nil {
 		return string(raw), nil
 	}
 	return out, nil

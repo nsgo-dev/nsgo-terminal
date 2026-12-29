@@ -1,7 +1,6 @@
 package server
 
 import (
-	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -10,6 +9,7 @@ import (
 	"github.com/nsgo-dev/nsgo-terminal/pkg/config"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/layout"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
+	segjson "github.com/segmentio/encoding/json"
 )
 
 func (s *Server) recipesDir() string {
@@ -67,7 +67,7 @@ func (s *Server) rpcAgentMessage(sessID string, params map[string]any, cc *clien
 		}
 	}
 
-	raw, _ := json.Marshal(msg)
+	raw, _ := segjson.Marshal(msg)
 	s.publishEvent(protocol.Event{
 		Type:           "agent.message",
 		SessionID:      sid,

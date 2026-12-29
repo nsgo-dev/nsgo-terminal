@@ -302,25 +302,50 @@ func (w *WindowLayout) AllLayers() []*Layer {
 // ToLayerViews builds protocol.LayerView snapshots for all layers in ZIndex order.
 func (w *WindowLayout) ToLayerViews(lookup func(blockID string) (protocol.BlockView, bool)) []protocol.LayerView {
 	n := len(w.Floating)
+	totalNodes := 0
+	totalLeaves := 0
 	if w.Tiled != nil {
 		n++
+		if w.Tiled.Tree != nil {
+			cn, cl := countNodesAndLeaves(w.Tiled.Tree.Root)
+			totalNodes += cn
+			totalLeaves += cl
+		}
 	}
+	for _, l := range w.Floating {
+		if l.Tree != nil {
+			cn, cl := countNodesAndLeaves(l.Tree.Root)
+			totalNodes += cn
+			totalLeaves += cl
+		}
+	}
+
 	views := make([]protocol.LayerView, 0, n)
+	var nodeArena []protocol.LayoutNodeView
+	if totalNodes > 0 {
+		nodeArena = make([]protocol.LayoutNodeView, totalNodes)
+	}
+	var blockArena []protocol.BlockView
+	if lookup != nil && totalLeaves > 0 {
+		blockArena = make([]protocol.BlockView, 0, totalLeaves)
+	}
+	nodeIdx := 0
+	unit := Rect{X: 0, Y: 0, W: 1, H: 1}
+
 	appendLayer := func(l *Layer) {
 		var layoutView *protocol.LayoutNodeView
 		var blocks []protocol.BlockView
-		if l.Tree != nil {
-			layoutView = l.Tree.ToView()
+		if l.Tree != nil && l.Tree.Root != nil {
 			if lookup != nil {
-				if cnt := l.Tree.BlockCount(); cnt > 0 {
-					blocks = make([]protocol.BlockView, 0, cnt)
-					l.Tree.ForEachBlock(func(bid string) bool {
-						if bv, ok := lookup(bid); ok {
-							blocks = append(blocks, bv)
-						}
-						return true
-					})
+				bStart := len(blockArena)
+				layoutView = toNodeViewAndBlocksArena(l.Tree.Root, unit, nodeArena, &nodeIdx, lookup, &blockArena)
+				if len(blockArena) > bStart {
+					blocks = blockArena[bStart:len(blockArena):len(blockArena)]
+				} else {
+					blocks = []protocol.BlockView{}
 				}
+			} else {
+				layoutView = toNodeViewArena(l.Tree.Root, unit, nodeArena, &nodeIdx)
 			}
 		}
 		views = append(views, protocol.LayerView{

@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -22,6 +21,7 @@ import (
 	"github.com/nsgo-dev/nsgo-terminal/pkg/client"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/config"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
+	segjson "github.com/segmentio/encoding/json"
 )
 
 // Options configures a Weft Server daemon instance.
@@ -474,13 +474,13 @@ func (s *Server) handleRawStream(ctx context.Context, rwc io.ReadWriteCloser, tr
 	var probe struct {
 		Type string `json:"type"`
 	}
-	if err := json.Unmarshal(line, &probe); err != nil {
+	if err := segjson.Unmarshal(line, &probe); err != nil {
 		return
 	}
 
 	if probe.Type == client.DataHandshakeType {
 		var hs client.DataHandshake
-		if err := json.Unmarshal(line, &hs); err != nil {
+		if err := segjson.Unmarshal(line, &hs); err != nil {
 			return
 		}
 		dc := newBufferedDataConn(br, rwc)
@@ -500,7 +500,7 @@ func (s *Server) handleRawStream(ctx context.Context, rwc io.ReadWriteCloser, tr
 	}
 
 	var firstMsg protocol.Message
-	if err := json.Unmarshal(line, &firstMsg); err != nil {
+	if err := segjson.Unmarshal(line, &firstMsg); err != nil {
 		return
 	}
 

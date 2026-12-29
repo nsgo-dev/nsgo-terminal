@@ -1,7 +1,6 @@
 package config
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -9,6 +8,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	segjson "github.com/segmentio/encoding/json"
 )
 
 // Recipe describes a reusable workspace/window layout template ("Workspace Recipe").
@@ -139,7 +140,7 @@ func LoadRecipes(dir string) ([]Recipe, error) {
 			continue
 		}
 		var r Recipe
-		if err := json.Unmarshal(raw, &r); err != nil {
+		if err := segjson.Unmarshal(raw, &r); err != nil {
 			continue
 		}
 		if r.Name == "" {
@@ -189,7 +190,7 @@ func SaveRecipe(dir string, r Recipe) (string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	raw, err := json.MarshalIndent(r, "", "  ")
+	raw, err := segjson.MarshalIndent(r, "", "  ")
 	if err != nil {
 		return "", err
 	}

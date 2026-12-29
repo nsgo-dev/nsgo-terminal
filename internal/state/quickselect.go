@@ -1,7 +1,6 @@
 package state
 
 import (
-	"math/bits"
 	"strings"
 )
 
@@ -47,31 +46,6 @@ var qsTable = func() [256]uint8 {
 	return t
 }()
 
-func lastIndexNLString(s string) int {
-	const (
-		lo8 = 0x0101010101010101
-		hi8 = 0x8080808080808080
-		nl8 = 0x0a0a0a0a0a0a0a0a
-	)
-	i := len(s)
-	for i >= 8 {
-		i -= 8
-		w := uint64(s[i]) | uint64(s[i+1])<<8 | uint64(s[i+2])<<16 | uint64(s[i+3])<<24 |
-			uint64(s[i+4])<<32 | uint64(s[i+5])<<40 | uint64(s[i+6])<<48 | uint64(s[i+7])<<56
-		x := w ^ nl8
-		if z := (x - lo8) & ^x & hi8; z != 0 {
-			return i + 7 - (bits.LeadingZeros64(z) >> 3)
-		}
-	}
-	for i > 0 {
-		i--
-		if s[i] == '\n' {
-			return i
-		}
-	}
-	return -1
-}
-
 // ExtractQuickSelectItems scans terminal text from bottom (most recent) to top and returns
 // unique, high-signal selectable tokens with single-key hints.
 func ExtractQuickSelectItems(text string, limit int) []QuickSelectItem {
@@ -103,7 +77,7 @@ func ExtractQuickSelectItems(text string, limit int) []QuickSelectItem {
 
 	// Scan newest lines first without splitting the entire scrollback upfront.
 	for end := len(text); end >= 0 && len(out) < limit; {
-		nl := lastIndexNLString(text[:end])
+		nl := strings.LastIndexByte(text[:end], '\n')
 		line := text[nl+1 : end]
 		if len(line) >= 3 && hasNonSpace(line) {
 			hasSlash := strings.IndexByte(line, '/') >= 0
