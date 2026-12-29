@@ -244,7 +244,8 @@ func (m Modal) renderPendingCard(req *protocol.PendingPairRequest, p theme.Chrom
 	}
 
 	return core.View{
-		TestID: "pair-pending-card",
+		// A new request replaces the pending one: its card is another view, so the focus on Approve or Reject does not pass to it.
+		TestID: "pair-pending-card-" + req.RequestID,
 		Style: core.Style{
 			Padding:      core.All(18),
 			CornerRadius: 10,
