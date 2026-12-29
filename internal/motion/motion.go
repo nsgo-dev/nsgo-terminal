@@ -269,10 +269,10 @@ func (d PulseDot) Render(cx *core.Scope) core.Node {
 	}
 }
 
-// AnimateLayout triggers a smooth native layout transition unless reduced motion is enabled.
-func AnimateLayout(cx *core.Scope, anim core.LayoutAnimation) {
-	if cx == nil || cx.Env().ReduceMotion() {
+// AnimateLayout triggers a smooth native layout transition on ref unless reduced motion is enabled.
+func AnimateLayout(cx *core.Scope, ref *core.Ref, anim core.LayoutAnimation) {
+	if cx == nil || ref == nil || cx.Env().ReduceMotion() {
 		return
 	}
-	cx.AnimateLayout(anim)
+	ref.AnimateLayout(anim)
 }
