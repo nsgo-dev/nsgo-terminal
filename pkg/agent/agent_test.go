@@ -382,3 +382,37 @@ func TestDFABannerAndCueParity(t *testing.T) {
 		}
 	}
 }
+
+func TestDetectorNotificationAndChunkedUTF8Stripping(t *testing.T) {
+	var events []protocol.ProgramStatus
+	now := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
+	d := NewDetector(func(st protocol.ProgramStatus) {
+		events = append(events, st)
+	})
+	d.nowFunc = func() time.Time { return now }
+
+	// Feed 1 byte at a time across CSI, OSC, and multibyte UTF-8 spinner/text.
+	stream := []byte("\x1b]0;Claude Code\x07\x1b[1;36mOpenAI Codex\x1b[0m \x1b[33m•\x1b[0m Working (2s • Esc to interrupt)\r\n")
+	for i := range stream {
+		d.FeedOutput(stream[i : i+1])
+	}
+	if st := d.Status(); st.ID != "codex" || st.State != protocol.ProgramStateWorking {
+		t.Fatalf("chunked UTF-8/ANSI stream status = %+v", st)
+	}
+
+	// Notification classification via Aho-Corasick.
+	cases := []struct {
+		body string
+		want string
+	}{
+		{"Permission required to run command", protocol.ProgramStateBlocked},
+		{"Build failure in pkg/server", protocol.ProgramStateError},
+		{"Task finished successfully", protocol.ProgramStateDone},
+	}
+	for _, tc := range cases {
+		d.FeedNotification(protocol.TerminalNotification{Title: "Codex", Body: tc.body})
+		if got := d.Status().State; got != tc.want {
+			t.Fatalf("FeedNotification(%q) state = %q, want %q", tc.body, got, tc.want)
+		}
+	}
+}

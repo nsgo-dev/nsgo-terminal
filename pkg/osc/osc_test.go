@@ -254,11 +254,12 @@ func TestMalformedUnterminatedAndOversizedRecovery(t *testing.T) {
 	p.Feed([]byte(oversized))
 	p.Feed([]byte("\x1b]2;after-oversized\x07"))
 
-	// 5. UTF-8 text containing 0x9d byte (e.g. U+201D '”' = E2 80 9D) does NOT falsely start an OSC.
+	// 5. UTF-8 text containing 0x9d byte (e.g. U+201D '”' = E2 80 9D) does NOT falsely start an OSC,
+	//    and UTF-8 text containing 0x9c byte (e.g. U+201C '“' = E2 80 9C) inside an OSC title is preserved.
 	p.Feed([]byte("quote: \xe2\x80\x9d0;not-an-osc\x07"))
-	p.Feed([]byte("\x1b]0;after-utf8\x07"))
+	p.Feed([]byte("\x1b]0;after-utf8 \xe2\x80\x9chi\xe2\x80\x9d\x07"))
 
-	want := []string{"recovered-1", "recovered-2", "recovered-3", "after-oversized", "after-utf8"}
+	want := []string{"recovered-1", "recovered-2", "recovered-3", "after-oversized", "after-utf8 \xe2\x80\x9chi\xe2\x80\x9d"}
 	if !reflect.DeepEqual(titles, want) {
 		t.Fatalf("titles = %v, want %v", titles, want)
 	}

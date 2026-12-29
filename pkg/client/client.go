@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
+	segjson "github.com/segmentio/encoding/json"
 )
 
 var respChanPool = sync.Pool{
@@ -400,7 +401,7 @@ func (c *Client) handleClientPerformEvent(ev protocol.Event) {
 	}
 	var req ClientPerformRequest
 	if len(ev.Data) > 0 {
-		_ = json.Unmarshal(ev.Data, &req)
+		_ = segjson.Unmarshal(ev.Data, &req)
 	}
 	if req.SessionID == "" {
 		req.SessionID = ev.SessionID
@@ -420,7 +421,7 @@ func (c *Client) handleClientPerformRequest(msg *protocol.Message) {
 
 	var req ClientPerformRequest
 	if len(msg.Params) > 0 {
-		_ = json.Unmarshal(msg.Params, &req)
+		_ = segjson.Unmarshal(msg.Params, &req)
 	}
 	if req.RequestID == "" {
 		req.RequestID = msg.ID
@@ -493,13 +494,16 @@ func (c *Client) RawCall(ctx context.Context, method, sessionID string, params a
 	c.pending[id] = ch
 	c.mu.Unlock()
 
-	defer func() {
-		c.mu.Lock()
-		delete(c.pending, id)
-		c.mu.Unlock()
-	}()
-
 	if err := c.transport.SendMessage(ctx, req); err != nil {
+		c.mu.Lock()
+		_, stillPending := c.pending[id]
+		if stillPending {
+			delete(c.pending, id)
+		}
+		c.mu.Unlock()
+		if stillPending {
+			respChanPool.Put(ch)
+		}
 		return nil, err
 	}
 
@@ -519,6 +523,9 @@ func (c *Client) RawCall(ctx context.Context, method, sessionID string, params a
 	case resp, ok := <-ch:
 		return handleResp(resp, ok)
 	case <-ctx.Done():
+		c.mu.Lock()
+		delete(c.pending, id)
+		c.mu.Unlock()
 		return nil, ctx.Err()
 	case <-c.closed:
 		// Prefer an already-buffered response when the server closes the stream
@@ -527,6 +534,9 @@ func (c *Client) RawCall(ctx context.Context, method, sessionID string, params a
 		case resp, ok := <-ch:
 			return handleResp(resp, ok)
 		default:
+			c.mu.Lock()
+			delete(c.pending, id)
+			c.mu.Unlock()
 			return nil, c.closedError()
 		}
 	}
@@ -542,7 +552,7 @@ func callInto[T any](c *Client, ctx context.Context, method, sessionID string, p
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return &out, nil
 	}
-	if err := json.Unmarshal(trimmed, &out); err != nil {
+	if err := segjson.Unmarshal(trimmed, &out); err != nil {
 		return nil, fmt.Errorf("client: decode %s response: %w", method, err)
 	}
 	return &out, nil
@@ -560,13 +570,13 @@ func callSlice[T any](c *Client, ctx context.Context, method, sessionID string, 
 	}
 	if trimmed[0] == '[' {
 		var out []T
-		if err := json.Unmarshal(trimmed, &out); err != nil {
+		if err := segjson.Unmarshal(trimmed, &out); err != nil {
 			return nil, fmt.Errorf("client: decode %s response: %w", method, err)
 		}
 		return out, nil
 	}
 	var wrapper map[string]json.RawMessage
-	if err := json.Unmarshal(trimmed, &wrapper); err != nil {
+	if err := segjson.Unmarshal(trimmed, &wrapper); err != nil {
 		return nil, fmt.Errorf("client: decode %s response: %w", method, err)
 	}
 	inner, ok := wrapper[field]
@@ -574,7 +584,7 @@ func callSlice[T any](c *Client, ctx context.Context, method, sessionID string, 
 		return nil, nil
 	}
 	var out []T
-	if err := json.Unmarshal(inner, &out); err != nil {
+	if err := segjson.Unmarshal(inner, &out); err != nil {
 		return nil, fmt.Errorf("client: decode %s.%s response: %w", method, field, err)
 	}
 	return out, nil
@@ -591,13 +601,13 @@ func callStringField(c *Client, ctx context.Context, method, sessionID string, p
 	}
 	if trimmed[0] == '"' {
 		var s string
-		if err := json.Unmarshal(trimmed, &s); err != nil {
+		if err := segjson.Unmarshal(trimmed, &s); err != nil {
 			return "", fmt.Errorf("client: decode %s response: %w", method, err)
 		}
 		return s, nil
 	}
 	var obj map[string]json.RawMessage
-	if err := json.Unmarshal(trimmed, &obj); err != nil {
+	if err := segjson.Unmarshal(trimmed, &obj); err != nil {
 		return "", fmt.Errorf("client: decode %s response: %w", method, err)
 	}
 	inner, ok := obj[field]
@@ -605,7 +615,7 @@ func callStringField(c *Client, ctx context.Context, method, sessionID string, p
 		return "", nil
 	}
 	var s string
-	if err := json.Unmarshal(inner, &s); err != nil {
+	if err := segjson.Unmarshal(inner, &s); err != nil {
 		return "", fmt.Errorf("client: decode %s.%s response: %w", method, field, err)
 	}
 	return s, nil

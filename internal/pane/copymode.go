@@ -231,31 +231,7 @@ func extractSelection(cm *state.CopyModeState) string {
 	return sb.String()
 }
 
-func isASCIIFast(s string) bool {
-	const hi8 = 0x8080808080808080
-	i := 0
-	n := len(s)
-	for i+8 <= n {
-		w := uint64(s[i]) | uint64(s[i+1])<<8 | uint64(s[i+2])<<16 | uint64(s[i+3])<<24 |
-			uint64(s[i+4])<<32 | uint64(s[i+5])<<40 | uint64(s[i+6])<<48 | uint64(s[i+7])<<56
-		if w&hi8 != 0 {
-			return false
-		}
-		i += 8
-	}
-	for i < n {
-		if s[i] >= utf8.RuneSelf {
-			return false
-		}
-		i++
-	}
-	return true
-}
-
 func runeCountFast(s string) int {
-	if isASCIIFast(s) {
-		return len(s)
-	}
 	return utf8.RuneCountInString(s)
 }
 
@@ -285,55 +261,34 @@ func sliceRunesFrom(s string, start int) string {
 	if start <= 0 {
 		return s
 	}
-	if isASCIIFast(s) {
-		if start >= len(s) {
-			return ""
-		}
-		return s[start:]
+	byteOff, runeIdx := runeIndexToByteOffset(s, start)
+	if runeIdx < start {
+		return ""
 	}
-	n := 0
-	for i := range s {
-		if n == start {
-			return s[i:]
-		}
-		n++
-	}
-	return ""
+	return s[byteOff:]
 }
 
 func sliceRunesTo(s string, end int) string {
 	if end <= 0 {
 		return ""
 	}
-	if isASCIIFast(s) {
-		if end >= len(s) {
-			return s
-		}
-		return s[:end]
-	}
-	n := 0
-	for i := range s {
-		if n == end {
-			return s[:i]
-		}
-		n++
-	}
-	return s
+	byteOff, _ := runeIndexToByteOffset(s, end)
+	return s[:byteOff]
 }
 
 func runeIndexToByteOffset(s string, target int) (byteOff int, runeIdx int) {
 	if target <= 0 {
 		return 0, 0
 	}
-	if isASCIIFast(s) {
-		if target >= len(s) {
-			return len(s), len(s)
-		}
-		return target, target
-	}
-	for i := range s {
+	for i := 0; i < len(s); {
 		if runeIdx == target {
 			return i, runeIdx
+		}
+		if s[i] < utf8.RuneSelf {
+			i++
+		} else {
+			_, sz := utf8.DecodeRuneInString(s[i:])
+			i += sz
 		}
 		runeIdx++
 	}
@@ -341,32 +296,35 @@ func runeIndexToByteOffset(s string, target int) (byteOff int, runeIdx int) {
 }
 
 func sliceRunesRangeInclusive(s string, c0, c1 int) string {
-	if isASCIIFast(s) {
-		if len(s) == 0 {
-			return ""
-		}
-		c0 = max(0, min(c0, len(s)-1))
-		c1 = max(c0, min(c1, len(s)-1))
-		return s[c0 : c1+1]
-	}
-	runeCount := utf8.RuneCountInString(s)
-	if runeCount == 0 {
+	if len(s) == 0 {
 		return ""
 	}
-	c0 = max(0, min(c0, runeCount-1))
-	c1 = max(c0, min(c1, runeCount-1))
-	startByte := 0
+	c0 = max(0, c0)
+	c1 = max(c0, c1)
+	startByte := -1
+	lastStart := 0
 	endByte := len(s)
 	n := 0
-	for i := range s {
+	for i := 0; i < len(s); {
 		if n == c0 {
 			startByte = i
 		}
+		lastStart = i
+		var sz int
+		if s[i] < utf8.RuneSelf {
+			sz = 1
+		} else {
+			_, sz = utf8.DecodeRuneInString(s[i:])
+		}
+		i += sz
+		n++
 		if n == c1+1 {
 			endByte = i
 			break
 		}
-		n++
+	}
+	if startByte < 0 {
+		startByte = lastStart
 	}
 	return s[startByte:endByte]
 }

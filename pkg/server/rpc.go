@@ -16,6 +16,7 @@ import (
 	"github.com/nsgo-dev/nsgo-terminal/pkg/layout"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/sysinfo"
+	segjson "github.com/segmentio/encoding/json"
 )
 
 func (s *Server) dispatchRPC(ctx context.Context, cc *clientConn, msg *protocol.Message) (any, error) {
@@ -345,9 +346,9 @@ func (s *Server) rpcConfigReload() (any, error) {
 func (s *Server) rpcBootstrap(cc *clientConn, sessID string, params map[string]any) (*client.BootstrapResult, error) {
 	if cc != nil {
 		if rawInfo, ok := params["client_info"]; ok && rawInfo != nil {
-			if b, err := json.Marshal(rawInfo); err == nil {
+			if b, err := segjson.Marshal(rawInfo); err == nil {
 				var ci protocol.ClientInfo
-				if json.Unmarshal(b, &ci) == nil {
+				if segjson.Unmarshal(b, &ci) == nil {
 					s.mu.Lock()
 					cc.info = ci
 					s.mu.Unlock()
@@ -445,9 +446,9 @@ func (s *Server) rpcSessionAttach(cc *clientConn, sessID string, params map[stri
 	}
 	if cc != nil {
 		if rawInfo, ok := params["client_info"]; ok && rawInfo != nil {
-			if b, err := json.Marshal(rawInfo); err == nil {
+			if b, err := segjson.Marshal(rawInfo); err == nil {
 				var ci protocol.ClientInfo
-				if json.Unmarshal(b, &ci) == nil {
+				if segjson.Unmarshal(b, &ci) == nil {
 					cc.info = ci
 				}
 			}
@@ -464,9 +465,9 @@ func (s *Server) rpcSessionAttachAll(cc *clientConn, params map[string]any) ([]p
 	defer s.mu.Unlock()
 	if cc != nil {
 		if rawInfo, ok := params["client_info"]; ok && rawInfo != nil {
-			if b, err := json.Marshal(rawInfo); err == nil {
+			if b, err := segjson.Marshal(rawInfo); err == nil {
 				var ci protocol.ClientInfo
-				if json.Unmarshal(b, &ci) == nil {
+				if segjson.Unmarshal(b, &ci) == nil {
 					cc.info = ci
 				}
 			}
@@ -2116,7 +2117,7 @@ func (s *Server) handleClientAction(ctx context.Context, cc *clientConn, sessID,
 			}
 			bridge := config.HostBridge{
 				Call: func(method string, p map[string]any) (any, error) {
-					raw, _ := json.Marshal(p)
+					raw, _ := segjson.Marshal(p)
 					return s.dispatchRPC(ctx, cc, &protocol.Message{
 						Type:      protocol.MessageTypeRequest,
 						Method:    method,
@@ -2202,7 +2203,7 @@ func (s *Server) rpcClientPerform(ctx context.Context, caller *clientConn, sessI
 			return map[string]any{"ok": true}, nil
 		}
 		var out any
-		if err := json.Unmarshal(rep.result, &out); err != nil {
+		if err := segjson.Unmarshal(rep.result, &out); err != nil {
 			return string(rep.result), nil
 		}
 		return out, nil
@@ -2218,15 +2219,15 @@ func (s *Server) rpcClientReply(params map[string]any) (any, error) {
 	}
 	var payload clientReplyPayload
 	if rawErr, ok := params["error"]; ok && rawErr != nil {
-		if b, err := json.Marshal(rawErr); err == nil {
+		if b, err := segjson.Marshal(rawErr); err == nil {
 			var rpcErr protocol.RPCError
-			if json.Unmarshal(b, &rpcErr) == nil && rpcErr.Message != "" {
+			if segjson.Unmarshal(b, &rpcErr) == nil && rpcErr.Message != "" {
 				payload.err = &rpcErr
 			}
 		}
 	}
 	if rawRes, ok := params["result"]; ok && rawRes != nil {
-		payload.result, _ = json.Marshal(rawRes)
+		payload.result, _ = segjson.Marshal(rawRes)
 	}
 	s.deliverClientReply(reqID, payload)
 	return map[string]any{"ok": true}, nil
@@ -2367,7 +2368,7 @@ func (s *Server) rpcHostsList() []protocol.HostConfig {
 
 func (s *Server) rpcHostsPut(raw json.RawMessage) (*protocol.HostConfig, error) {
 	var host protocol.HostConfig
-	if err := json.Unmarshal(raw, &host); err != nil {
+	if err := segjson.Unmarshal(raw, &host); err != nil {
 		return nil, protocol.NewRPCError(protocol.ErrCodeInvalidArgument, fmt.Sprintf("invalid host config: %v", err), nil)
 	}
 	if host.Name == "" {

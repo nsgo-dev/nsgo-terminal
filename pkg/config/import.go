@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -102,14 +103,7 @@ func (c *ImportedConfig) RenderLuaSnippet() string {
 	for k := range c.Settings {
 		keys = append(keys, k)
 	}
-	// Deterministic key order.
-	for i := 0; i < len(keys); i++ {
-		for j := i + 1; j < len(keys); j++ {
-			if keys[j] < keys[i] {
-				keys[i], keys[j] = keys[j], keys[i]
-			}
-		}
-	}
+	slices.Sort(keys)
 	for _, k := range keys {
 		v := c.Settings[k]
 		switch tv := v.(type) {

@@ -2,7 +2,6 @@ package state
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/url"
 	"os"
@@ -17,6 +16,7 @@ import (
 	"github.com/nsgo-dev/nsgo-terminal/pkg/sysinfo"
 	"github.com/nsgo-dev/nsgo/base/terminal"
 	"github.com/nsgo-dev/nsgo/core"
+	segjson "github.com/segmentio/encoding/json"
 )
 
 func (s *Store) createSpecialBlockWithID(blockID, flavor, label, urlStr, filePath, diffSource, pwd string) *BlockState {
@@ -113,9 +113,9 @@ func (s *Store) OpenSpecialPane(flavor, label, urlOrPath, diffSource string) *Bl
 		res, err := rs.SyncRawCall(ctx, "split.new", sess.SessionID, params)
 		cancel()
 		if err == nil && res != nil {
-			if raw, merr := json.Marshal(res); merr == nil {
+			if raw, merr := segjson.Marshal(res); merr == nil {
 				var bv protocol.BlockView
-				if uerr := json.Unmarshal(raw, &bv); uerr == nil && bv.BlockID != "" {
+				if uerr := segjson.Unmarshal(raw, &bv); uerr == nil && bv.BlockID != "" {
 					blk := s.createSpecialBlockWithID(bv.BlockID, flavor, label, urlStr, filePath, diffSource, pwd)
 					if bv.Title != "" {
 						blk.Title = bv.Title
@@ -605,14 +605,14 @@ func (s *Store) refreshBlockPromptQueueAsync(sessionID, blockID string) {
 		if err != nil || res == nil {
 			return
 		}
-		raw, merr := json.Marshal(res)
+		raw, merr := segjson.Marshal(res)
 		if merr != nil {
 			return
 		}
 		var payload struct {
 			Prompts []protocol.QueuedPrompt `json:"prompts"`
 		}
-		if uerr := json.Unmarshal(raw, &payload); uerr != nil {
+		if uerr := segjson.Unmarshal(raw, &payload); uerr != nil {
 			return
 		}
 		s.post(func() {

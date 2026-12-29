@@ -635,7 +635,7 @@ func (s *Server) loadHosts() {
 		return
 	}
 	var list []protocol.HostConfig
-	if err := json.Unmarshal(raw, &list); err != nil {
+	if err := segjson.Unmarshal(raw, &list); err != nil {
 		return
 	}
 	s.mu.Lock()
@@ -660,7 +660,7 @@ func (s *Server) saveHostsLocked() error {
 		list = append(list, h)
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
-	raw, err := json.MarshalIndent(list, "", "  ")
+	raw, err := segjson.MarshalIndent(list, "", "  ")
 	if err != nil {
 		return err
 	}

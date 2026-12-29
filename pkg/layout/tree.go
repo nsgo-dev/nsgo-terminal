@@ -38,16 +38,16 @@ const (
 const geomEps = 1e-9
 
 var (
-	ErrBlockNotFound        = errors.New("layout: block not found")
-	ErrDuplicateBlock       = errors.New("layout: block already exists in tree")
-	ErrInvalidBlockID       = errors.New("layout: invalid empty block id")
-	ErrInvalidDirection     = errors.New("layout: invalid direction")
-	ErrInvalidPath          = errors.New("layout: invalid split path")
-	ErrNoMatchingSplit      = errors.New("layout: no ancestor split matches axis")
-	ErrSameBlock            = errors.New("layout: source and target blocks are identical")
-	ErrLayerNotFound        = errors.New("layout: layer not found")
-	ErrInvalidBounds        = errors.New("layout: invalid layer bounds")
-	ErrCannotModifyTiled    = errors.New("layout: operation not allowed on tiled layer")
+	ErrBlockNotFound     = errors.New("layout: block not found")
+	ErrDuplicateBlock    = errors.New("layout: block already exists in tree")
+	ErrInvalidBlockID    = errors.New("layout: invalid empty block id")
+	ErrInvalidDirection  = errors.New("layout: invalid direction")
+	ErrInvalidPath       = errors.New("layout: invalid split path")
+	ErrNoMatchingSplit   = errors.New("layout: no ancestor split matches axis")
+	ErrSameBlock         = errors.New("layout: source and target blocks are identical")
+	ErrLayerNotFound     = errors.New("layout: layer not found")
+	ErrInvalidBounds     = errors.New("layout: invalid layer bounds")
+	ErrCannotModifyTiled = errors.New("layout: operation not allowed on tiled layer")
 )
 
 // Rect represents a normalized rectangle in [0, 1] x [0, 1].
@@ -552,6 +552,51 @@ func toNodeViewArena(n *Node, r Rect, arena []protocol.LayoutNodeView, idx *int)
 	v.First = toNodeViewArena(n.First, r1, arena, idx)
 	v.Second = toNodeViewArena(n.Second, r2, arena, idx)
 	return v
+}
+
+func toNodeViewAndBlocksArena(
+	n *Node,
+	r Rect,
+	arena []protocol.LayoutNodeView,
+	idx *int,
+	lookup func(blockID string) (protocol.BlockView, bool),
+	blocks *[]protocol.BlockView,
+) *protocol.LayoutNodeView {
+	if n == nil {
+		return nil
+	}
+	v := &arena[*idx]
+	*idx++
+	if n.IsLeaf() {
+		v.Rect = r.ToArray()
+		v.BlockID = n.BlockID
+		if lookup != nil {
+			if bv, ok := lookup(n.BlockID); ok {
+				*blocks = append(*blocks, bv)
+			}
+		}
+		return v
+	}
+	ratio := clampRatio(n.Ratio)
+	r1, r2 := splitRect(r, n.Axis, ratio)
+	v.Rect = r.ToArray()
+	v.Axis = string(n.Axis)
+	v.Ratio = ratio
+	v.First = toNodeViewAndBlocksArena(n.First, r1, arena, idx, lookup, blocks)
+	v.Second = toNodeViewAndBlocksArena(n.Second, r2, arena, idx, lookup, blocks)
+	return v
+}
+
+func countNodesAndLeaves(n *Node) (nodes, leaves int) {
+	if n == nil {
+		return 0, 0
+	}
+	if n.IsLeaf() {
+		return 1, 1
+	}
+	n1, l1 := countNodesAndLeaves(n.First)
+	n2, l2 := countNodesAndLeaves(n.Second)
+	return 1 + n1 + n2, l1 + l2
 }
 
 type focusCandidate struct {

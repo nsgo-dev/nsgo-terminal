@@ -3,8 +3,10 @@ module github.com/nsgo-dev/nsgo-terminal
 go 1.27.5
 
 require (
+	github.com/charmbracelet/x/ansi v0.12.0
 	github.com/cloudflare/ahocorasick v0.0.0-20240916140611-054963ec9396
 	github.com/coder/websocket v1.8.14
+	github.com/google/shlex v0.0.0-20191202100458-e7afc7fbc510
 	github.com/google/uuid v1.6.0
 	github.com/nsgo-dev/nsgo v0.8.0
 	github.com/pelletier/go-toml/v2 v2.4.3

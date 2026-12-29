@@ -230,3 +230,25 @@ func TestSearchTerminalTextMultiMatchParity(t *testing.T) {
 		}
 	}
 }
+
+func TestIndexFoldASCIIEdgeCases(t *testing.T) {
+	longHay := strings.Repeat("abcde12345", 500) + "Target_Hit" + strings.Repeat("xyz", 500)
+	cases := []struct {
+		hay    string
+		needle string
+		want   int
+	}{
+		{"hello", "", 0},
+		{"hi", "hello", -1},
+		{"Hello World", "w", 6},
+		{"Hello World", "h", 0},
+		{"123:ERROR", ":error", 3},
+		{longHay, "target_hit", 5000},
+		{longHay, "missing_token", -1},
+	}
+	for _, tc := range cases {
+		if got := indexFoldASCII(tc.hay, tc.needle); got != tc.want {
+			t.Fatalf("indexFoldASCII(len=%d, %q) = %d, want %d", len(tc.hay), tc.needle, got, tc.want)
+		}
+	}
+}

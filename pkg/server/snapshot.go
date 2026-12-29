@@ -1,11 +1,11 @@
 package server
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 
 	"github.com/nsgo-dev/nsgo-terminal/pkg/layout"
+	segjson "github.com/segmentio/encoding/json"
 )
 
 type workspaceSnapshot struct {
@@ -84,7 +84,7 @@ func (s *Server) saveWorkspaceSnapshot() {
 		_ = os.Remove(path)
 		return
 	}
-	raw, err := json.MarshalIndent(snap, "", "  ")
+	raw, err := segjson.MarshalIndent(snap, "", "  ")
 	if err != nil {
 		return
 	}
@@ -138,7 +138,7 @@ func (s *Server) restoreWorkspaceSnapshot() {
 		return
 	}
 	var snap workspaceSnapshot
-	if err := json.Unmarshal(raw, &snap); err != nil || len(snap.Sessions) == 0 {
+	if err := segjson.Unmarshal(raw, &snap); err != nil || len(snap.Sessions) == 0 {
 		return
 	}
 	for _, ss := range snap.Sessions {

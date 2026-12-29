@@ -11,7 +11,10 @@ import (
 	"sync"
 	"time"
 
+	ansiparser "github.com/charmbracelet/x/ansi/parser"
+	"github.com/google/shlex"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
+	segjson "github.com/segmentio/encoding/json"
 )
 
 // MaxBufferSize bounds the accumulated payload of a single OSC sequence (64 KiB)
@@ -40,15 +43,6 @@ type Callbacks struct {
 	OnShellPID      func(pid int)
 }
 
-type parseState uint8
-
-const (
-	stateGround parseState = iota
-	stateESC
-	stateOSC
-	stateOSCESC
-)
-
 type osc99Pending struct {
 	title string
 	body  string
@@ -57,19 +51,22 @@ type osc99Pending struct {
 // Parser is a chunk-safe, concurrency-safe streaming parser for terminal OSC escape sequences.
 // Feed raw PTY output chunks of any size (including 1-byte chunks) via Feed.
 type Parser struct {
-	mu       sync.Mutex
-	cb       Callbacks
-	state    parseState
-	buf      []byte
-	overflow bool
-	osc99    map[string]*osc99Pending
-	nowFunc  func() time.Time
+	mu        sync.Mutex
+	cb        Callbacks
+	state     ansiparser.State
+	utf8Rem   uint8
+	pendingST bool
+	buf       []byte
+	overflow  bool
+	osc99     map[string]*osc99Pending
+	nowFunc   func() time.Time
 }
 
 // NewParser constructs a streaming OSC parser with the given callbacks.
 func NewParser(cb Callbacks) *Parser {
 	return &Parser{
 		cb:      cb,
+		state:   ansiparser.GroundState,
 		nowFunc: func() time.Time { return time.Now().UTC() },
 	}
 }
@@ -77,10 +74,25 @@ func NewParser(cb Callbacks) *Parser {
 // Reset clears any in-progress OSC sequence state.
 func (p *Parser) Reset() {
 	p.mu.Lock()
-	p.state = stateGround
+	p.state = ansiparser.GroundState
+	p.utf8Rem = 0
+	p.pendingST = false
 	p.buf = p.buf[:0]
 	p.overflow = false
 	p.mu.Unlock()
+}
+
+func utf8TrailingBytes(lead byte) uint8 {
+	switch {
+	case lead >= 0xC2 && lead <= 0xDF:
+		return 1
+	case lead >= 0xE0 && lead <= 0xEF:
+		return 2
+	case lead >= 0xF0 && lead <= 0xF4:
+		return 3
+	default:
+		return 0
+	}
 }
 
 // Feed consumes raw bytes from a PTY output stream and invokes matching callbacks
@@ -94,59 +106,68 @@ func (p *Parser) Feed(data []byte) {
 
 	p.mu.Lock()
 	state := p.state
+	utf8Rem := p.utf8Rem
+	pendingST := p.pendingST
 	cb := p.cb
 	i := 0
 	n := len(data)
 	for i < n {
 		switch state {
-		case stateGround:
-			for i < n {
-				idx := bytes.IndexByte(data[i:], 0x1b)
-				if idx < 0 {
-					i = n
-					break
-				}
-				i += idx + 1
-				if i >= n {
-					state = stateESC
-					break
-				}
-				next := data[i]
-				if next == ']' {
-					p.buf = p.buf[:0]
-					p.overflow = false
-					state = stateOSC
-					i++
-					break
-				}
-				if next == 0x1b {
-					// Keep scanning consecutive ESCs without bouncing out of ground.
-					continue
-				}
-				// Non-OSC escape sequence (e.g. CSI \x1b[...): stay in ground.
-				i++
+		case ansiparser.GroundState:
+			idx := bytes.IndexByte(data[i:], 0x1b)
+			if idx < 0 {
+				i = n
+				break
 			}
-
-		case stateESC:
+			i += idx
 			b := data[i]
 			i++
-			switch b {
-			case ']':
-				p.buf = p.buf[:0]
-				p.overflow = false
-				state = stateOSC
-			case 0x1b:
-				// Consecutive ESCs: stay in stateESC in case ']' follows.
-			default:
-				state = stateGround
+			state, _ = ansiparser.Table.Transition(ansiparser.GroundState, b)
+
+		case ansiparser.Utf8State:
+			take := min(int(utf8Rem), n-i)
+			i += take
+			utf8Rem -= uint8(take)
+			if utf8Rem == 0 {
+				state = ansiparser.GroundState
 			}
 
-		case stateOSC:
+		case ansiparser.EscapeState:
+			b := data[i]
+			i++
+			if pendingST {
+				pendingST = false
+				if b == '\\' {
+					if payload, ok := p.takeOSCBytesLocked(&cb); ok {
+						spans = append(spans, payload)
+					}
+					state = ansiparser.GroundState
+					continue
+				}
+				// Unterminated OSC interrupted by another sequence: discard cleanly.
+				p.buf = p.buf[:0]
+				p.overflow = false
+			}
+			nextState, action := ansiparser.Table.Transition(ansiparser.EscapeState, b)
+			if nextState == ansiparser.OscStringState && action == ansiparser.StartAction {
+				p.buf = p.buf[:0]
+				p.overflow = false
+			} else if nextState == ansiparser.Utf8State && action == ansiparser.CollectAction {
+				utf8Rem = utf8TrailingBytes(b)
+			}
+			state = nextState
+
+		case ansiparser.OscStringState:
 			start := i
 			for i < n {
 				b := data[i]
-				if b <= 0x1b && (b == 0x07 || b == 0x1b || b == 0x18 || b == 0x1a) {
-					break
+				// Treat 0x9c inside an OSC payload as UTF-8 data (e.g. U+201C '“' = E2 80 9C);
+				// only 7-bit terminators (BEL and ESC \) close OSC sequences here.
+				if b != 0x9c {
+					nextState, action := ansiparser.Table.Transition(ansiparser.OscStringState, b)
+					if nextState != ansiparser.OscStringState || action != ansiparser.PutAction {
+						break
+					}
 				}
 				i++
 			}
@@ -159,7 +180,7 @@ func (p *Parser) Feed(data []byte) {
 					if len(seg) > 0 && len(seg) <= MaxBufferSize && wantOSCPayload(seg, &cb) {
 						spans = append(spans, seg)
 					}
-					state = stateGround
+					state = ansiparser.GroundState
 					i++
 					continue
 				}
@@ -167,12 +188,12 @@ func (p *Parser) Feed(data []byte) {
 					if len(seg) > 0 && len(seg) <= MaxBufferSize && wantOSCPayload(seg, &cb) {
 						spans = append(spans, seg)
 					}
-					state = stateGround
+					state = ansiparser.GroundState
 					i += 2
 					continue
 				}
 				if term == 0x18 || term == 0x1a {
-					state = stateGround
+					state = ansiparser.GroundState
 					i++
 					continue
 				}
@@ -192,44 +213,44 @@ func (p *Parser) Feed(data []byte) {
 			}
 			b := data[i]
 			i++
-			switch b {
-			case 0x07: // BEL terminator
+			nextState, action := ansiparser.Table.Transition(ansiparser.OscStringState, b)
+			switch {
+			case b == 0x07 && action == ansiparser.DispatchAction:
 				if payload, ok := p.takeOSCBytesLocked(&cb); ok {
 					spans = append(spans, payload)
 				}
-				state = stateGround
-			case 0x1b: // Potential ST (\x1b\\) or interrupting escape sequence
-				state = stateOSCESC
-			case 0x18, 0x1a: // CAN / SUB aborts control string per ECMA-48
+				state = nextState
+			case b == 0x1b && nextState == ansiparser.EscapeState:
+				// Defer dispatch until '\\' confirms 7-bit ST in EscapeState.
+				pendingST = true
+				state = ansiparser.EscapeState
+			case nextState == ansiparser.GroundState:
+				// CAN / SUB aborts control string per ECMA-48.
 				p.buf = p.buf[:0]
 				p.overflow = false
-				state = stateGround
+				state = ansiparser.GroundState
+			default:
+				state = nextState
 			}
 
-		case stateOSCESC:
-			b := data[i]
-			i++
-			switch b {
-			case '\\': // 7-bit ST terminator
-				if payload, ok := p.takeOSCBytesLocked(&cb); ok {
-					spans = append(spans, payload)
+		default:
+			for i < n {
+				b := data[i]
+				i++
+				nextState, action := ansiparser.Table.Transition(state, b)
+				if nextState == ansiparser.Utf8State && action == ansiparser.CollectAction {
+					utf8Rem = utf8TrailingBytes(b)
 				}
-				state = stateGround
-			case ']': // Unterminated previous OSC interrupted immediately by a new OSC
-				p.buf = p.buf[:0]
-				p.overflow = false
-				state = stateOSC
-			case 0x1b:
-				// Stay in stateOSCESC in case '\\' or ']' follows.
-			default:
-				// Unterminated OSC interrupted by another escape sequence (e.g. CSI): discard cleanly.
-				p.buf = p.buf[:0]
-				p.overflow = false
-				state = stateGround
+				state = nextState
+				if state == ansiparser.GroundState || state == ansiparser.EscapeState || state == ansiparser.OscStringState || state == ansiparser.Utf8State {
+					break
+				}
 			}
 		}
 	}
 	p.state = state
+	p.utf8Rem = utf8Rem
+	p.pendingST = pendingST
 	p.mu.Unlock()
 
 	for _, payload := range spans {
@@ -362,72 +383,19 @@ func (p *Parser) handleOSC7502Bytes(body []byte) {
 }
 
 func parsePositiveIntBytes(b []byte) (int, bool) {
-	if len(b) == 0 || len(b) > 18 {
+	if len(b) == 0 || b[0] == '+' || b[0] == '-' {
 		return 0, false
 	}
-	v := 0
-	for _, c := range b {
-		if c < '0' || c > '9' {
-			return 0, false
-		}
-		v = v*10 + int(c-'0')
-	}
-	return v, v > 0
+	v, err := strconv.Atoi(string(b))
+	return v, err == nil && v > 0
 }
 
 func parseNonNegIntBytes(b []byte) (int, bool) {
-	if len(b) == 0 || len(b) > 18 {
+	if len(b) == 0 || b[0] == '+' || b[0] == '-' {
 		return 0, false
 	}
-	v := 0
-	for _, c := range b {
-		if c < '0' || c > '9' {
-			return 0, false
-		}
-		v = v*10 + int(c-'0')
-	}
-	return v, true
-}
-
-func fromHexByte(c byte) (byte, bool) {
-	switch {
-	case c >= '0' && c <= '9':
-		return c - '0', true
-	case c >= 'a' && c <= 'f':
-		return c - 'a' + 10, true
-	case c >= 'A' && c <= 'F':
-		return c - 'A' + 10, true
-	default:
-		return 0, false
-	}
-}
-
-func pathUnescapeBytes(b []byte) (string, bool) {
-	var stack [256]byte
-	var out []byte
-	if len(b) <= len(stack) {
-		out = stack[:0]
-	} else {
-		out = make([]byte, 0, len(b))
-	}
-	for i := 0; i < len(b); {
-		if b[i] == '%' {
-			if i+2 >= len(b) {
-				return "", false
-			}
-			hi, ok1 := fromHexByte(b[i+1])
-			lo, ok2 := fromHexByte(b[i+2])
-			if !ok1 || !ok2 {
-				return "", false
-			}
-			out = append(out, hi<<4|lo)
-			i += 3
-		} else {
-			out = append(out, b[i])
-			i++
-		}
-	}
-	return string(out), true
+	v, err := strconv.Atoi(string(b))
+	return v, err == nil && v >= 0
 }
 
 func hasFileSchemePrefixBytes(b []byte) bool {
@@ -455,7 +423,7 @@ func parseOSC7DirBytes(body []byte) string {
 		if bytes.IndexByte(rawPath, '%') < 0 {
 			return string(rawPath)
 		}
-		if unescaped, ok := pathUnescapeBytes(rawPath); ok {
+		if unescaped, err := url.PathUnescape(string(rawPath)); err == nil {
 			return unescaped
 		}
 		return string(rawPath)
@@ -880,7 +848,7 @@ func (p *Parser) handleOSC7501Bytes(body []byte) {
 	// 1. JSON payload: 7501;{"state":"working","message":"...","progress":0.4}
 	if trimmed[0] == '{' {
 		var status protocol.ProgramStatus
-		if err := json.Unmarshal(trimmed, &status); err != nil {
+		if err := segjson.Unmarshal(trimmed, &status); err != nil {
 			return
 		}
 		state, ok := normalizeProgramState(status.State)
@@ -967,7 +935,7 @@ func (p *Parser) handleOSC7577(body string) {
 			Trusted   bool              `json:"trusted"`
 			UpdatedAt time.Time         `json:"updated_at"`
 		}
-		if err := json.Unmarshal([]byte(trimmed), &raw); err != nil {
+		if err := segjson.Unmarshal([]byte(trimmed), &raw); err != nil {
 			return
 		}
 		rec := protocol.ResumeRecord{
@@ -986,11 +954,11 @@ func (p *Parser) handleOSC7577(body string) {
 		}
 		if len(cmdRaw) > 0 {
 			var list []string
-			if err := json.Unmarshal(cmdRaw, &list); err == nil {
+			if err := segjson.Unmarshal(cmdRaw, &list); err == nil {
 				rec.Command = list
 			} else {
 				var single string
-				if err := json.Unmarshal(cmdRaw, &single); err == nil {
+				if err := segjson.Unmarshal(cmdRaw, &single); err == nil {
 					rec.Command = splitShellWords(single)
 				}
 			}
@@ -1025,7 +993,7 @@ func (p *Parser) handleOSC7577(body string) {
 		case keyLower == "command" || keyLower == "cmd":
 			if strings.HasPrefix(val, "[") {
 				var list []string
-				if err := json.Unmarshal([]byte(val), &list); err == nil {
+				if err := segjson.Unmarshal([]byte(val), &list); err == nil {
 					rec.Command = list
 					matched = true
 					continue
@@ -1046,7 +1014,7 @@ func (p *Parser) handleOSC7577(body string) {
 		case keyLower == "env":
 			if strings.HasPrefix(val, "{") {
 				var m map[string]string
-				if err := json.Unmarshal([]byte(val), &m); err == nil {
+				if err := segjson.Unmarshal([]byte(val), &m); err == nil {
 					if rec.Env == nil {
 						rec.Env = make(map[string]string, len(m))
 					}
@@ -1298,48 +1266,9 @@ func parseBoolToken(s string) (bool, bool) {
 }
 
 func splitShellWords(s string) []string {
-	var words []string
-	var cur strings.Builder
-	var quote byte
-	escaped := false
-
-	flush := func() {
-		if cur.Len() > 0 {
-			words = append(words, cur.String())
-			cur.Reset()
-		}
+	words, err := shlex.Split(s)
+	if err != nil {
+		return strings.Fields(s)
 	}
-
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if escaped {
-			cur.WriteByte(c)
-			escaped = false
-			continue
-		}
-		if quote != 0 {
-			if c == '\\' && quote == '"' {
-				escaped = true
-				continue
-			}
-			if c == quote {
-				quote = 0
-				continue
-			}
-			cur.WriteByte(c)
-			continue
-		}
-		switch c {
-		case '\\':
-			escaped = true
-		case '\'', '"':
-			quote = c
-		case ' ', '\t', '\r', '\n':
-			flush()
-		default:
-			cur.WriteByte(c)
-		}
-	}
-	flush()
 	return words
 }

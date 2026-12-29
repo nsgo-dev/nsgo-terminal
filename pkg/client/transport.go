@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
+	segjson "github.com/segmentio/encoding/json"
 )
 
 // Transport wire paths and handshake constants shared with pkg/server.
@@ -175,13 +175,12 @@ func WriteDataHandshake(w io.Writer, hs DataHandshake) error {
 	if hs.Type == "" {
 		hs.Type = DataHandshakeType
 	}
-	raw, err := json.Marshal(hs)
+	var stack [256]byte
+	buf, err := segjson.Append(stack[:0], hs, 0)
 	if err != nil {
 		return fmt.Errorf("client: marshal data handshake: %w", err)
 	}
-	buf := make([]byte, len(raw)+1)
-	copy(buf, raw)
-	buf[len(raw)] = '\n'
+	buf = append(buf, '\n')
 	_, err = w.Write(buf)
 	return err
 }
@@ -193,7 +192,7 @@ func ReadDataHandshake(r *bufio.Reader) (DataHandshake, error) {
 		return DataHandshake{}, err
 	}
 	var hs DataHandshake
-	if err := json.Unmarshal(bytes.TrimSpace(line), &hs); err != nil {
+	if err := segjson.Unmarshal(bytes.TrimSpace(line), &hs); err != nil {
 		return DataHandshake{}, fmt.Errorf("client: unmarshal data handshake: %w", err)
 	}
 	if hs.Type != DataHandshakeType {
@@ -327,7 +326,7 @@ func (t *wsControlTransport) SendMessage(ctx context.Context, msg *protocol.Mess
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	raw, err := json.Marshal(msg)
+	raw, err := segjson.Marshal(msg)
 	if err != nil {
 		return fmt.Errorf("client: marshal message: %w", err)
 	}
@@ -362,7 +361,7 @@ func (t *wsControlTransport) RecvMessage(ctx context.Context) (*protocol.Message
 			continue
 		}
 		var msg protocol.Message
-		if err := json.Unmarshal(data, &msg); err != nil {
+		if err := segjson.Unmarshal(data, &msg); err != nil {
 			return nil, fmt.Errorf("client: unmarshal websocket message: %w", err)
 		}
 		return &msg, nil

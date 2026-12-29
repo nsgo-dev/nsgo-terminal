@@ -3,7 +3,6 @@ package server
 import (
 	"archive/tar"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo-terminal/pkg/client"
 	"github.com/nsgo-dev/nsgo-terminal/pkg/protocol"
+	segjson "github.com/segmentio/encoding/json"
 )
 
 func builtinBlockCreators() []protocol.BlockCreatorInfo {
@@ -486,7 +486,7 @@ func (s *Server) handleTunnelListen(clientID, network, address string) (any, err
 				kind:     ticketKindTunnel,
 				netConn:  accepted,
 			})
-			raw, _ := json.Marshal(map[string]any{
+			raw, _ := segjson.Marshal(map[string]any{
 				"listener_id": listenerID,
 				"ticket":      ticket,
 				"remote_addr": accepted.RemoteAddr().String(),
