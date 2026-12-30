@@ -379,6 +379,11 @@ func (m *Matcher) Feed(stroke string) MatchResult {
 		if child := root.children[stroke]; child != nil {
 			return m.resolveNodeLocked(child, stroke)
 		}
+		if curMode == "" && isAlreadyCanonicalSingleKey(stroke) {
+			return MatchResult{Status: MatchNone}
+		}
+	} else if curMode == "" && isAlreadyCanonicalSingleKey(stroke) {
+		return MatchResult{Status: MatchNone}
 	}
 
 	norm, err := NormalizeStrokeWith(stroke, m.apple)
@@ -441,6 +446,20 @@ func (m *Matcher) Feed(stroke string) MatchResult {
 		Status: MatchNone,
 		Mode:   curMode,
 	}
+}
+
+func isAlreadyCanonicalSingleKey(s string) bool {
+	if len(s) == 1 {
+		b := s[0]
+		return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+	}
+	switch s {
+	case "escape", "enter", "backspace", "delete", "space", "tab",
+		"up", "down", "left", "right",
+		"home", "end", "pageup", "pagedown", "insert":
+		return true
+	}
+	return false
 }
 
 func (m *Matcher) resolveNodeLocked(node *trieNode, normStroke string) MatchResult {

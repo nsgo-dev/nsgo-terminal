@@ -600,15 +600,22 @@ func (s *Server) rpcListBlocks(sessID string, cc *clientConn) ([]protocol.BlockV
 		return nil, err
 	}
 	var out []protocol.BlockView
+	collectBlock := func(bid string) bool {
+		if b, ok := s.blocks[bid]; ok {
+			out = append(out, b.toView())
+		}
+		return true
+	}
 	for _, w := range sess.windows {
-		for _, l := range w.layout.AllLayers() {
-			if l.Tree == nil {
-				continue
-			}
-			for _, bid := range l.Tree.BlockOrder() {
-				if b, ok := s.blocks[bid]; ok {
-					out = append(out, b.toView())
-				}
+		if w.layout == nil {
+			continue
+		}
+		if w.layout.Tiled != nil && w.layout.Tiled.Tree != nil {
+			w.layout.Tiled.Tree.ForEachBlock(collectBlock)
+		}
+		for _, l := range w.layout.Floating {
+			if l.Tree != nil {
+				l.Tree.ForEachBlock(collectBlock)
 			}
 		}
 	}
@@ -750,14 +757,20 @@ func (s *Server) rpcWindowClose(sessID, winID string, cc *clientConn) (any, erro
 	}
 	closedID := w.id
 	var toClose []*blockEntry
-	for _, l := range w.layout.AllLayers() {
-		if l.Tree == nil {
-			continue
+	collectClose := func(bid string) bool {
+		if b, ok := s.blocks[bid]; ok {
+			toClose = append(toClose, b)
+			delete(s.blocks, bid)
 		}
-		for _, bid := range l.Tree.BlockOrder() {
-			if b, ok := s.blocks[bid]; ok {
-				toClose = append(toClose, b)
-				delete(s.blocks, bid)
+		return true
+	}
+	if w.layout != nil {
+		if w.layout.Tiled != nil && w.layout.Tiled.Tree != nil {
+			w.layout.Tiled.Tree.ForEachBlock(collectClose)
+		}
+		for _, l := range w.layout.Floating {
+			if l.Tree != nil {
+				l.Tree.ForEachBlock(collectClose)
 			}
 		}
 	}
@@ -951,16 +964,22 @@ func (s *Server) rpcWindowTransfer(sessID, winID, targetSessID string, params ma
 	if focus := boolPtrArg(params, "focus"); focus == nil || *focus || dst.activeWindowID == "" {
 		dst.activeWindowID = w.id
 	}
-	for _, l := range w.layout.AllLayers() {
-		if l.Tree == nil {
-			continue
+	updateSession := func(bid string) bool {
+		if b, ok := s.blocks[bid]; ok {
+			b.sessionID = dst.id
+			if tb, ok := b.runtime.(*TerminalBlock); ok {
+				tb.sessionID = dst.id
+			}
 		}
-		for _, bid := range l.Tree.BlockOrder() {
-			if b, ok := s.blocks[bid]; ok {
-				b.sessionID = dst.id
-				if tb, ok := b.runtime.(*TerminalBlock); ok {
-					tb.sessionID = dst.id
-				}
+		return true
+	}
+	if w.layout != nil {
+		if w.layout.Tiled != nil && w.layout.Tiled.Tree != nil {
+			w.layout.Tiled.Tree.ForEachBlock(updateSession)
+		}
+		for _, l := range w.layout.Floating {
+			if l.Tree != nil {
+				l.Tree.ForEachBlock(updateSession)
 			}
 		}
 	}
@@ -1185,8 +1204,8 @@ func (s *Server) rpcBlockNew(sessID string, params map[string]any, cc *clientCon
 	} else {
 		splitTarget := targetID
 		if !layer.Tree.Contains(splitTarget) {
-			if ord := layer.Tree.BlockOrder(); len(ord) > 0 {
-				splitTarget = ord[len(ord)-1]
+			if lastID := layer.Tree.LastBlockID(); lastID != "" {
+				splitTarget = lastID
 			}
 		}
 		if err := layer.Tree.Split(splitTarget, dir, blk.id); err != nil {
@@ -1305,10 +1324,18 @@ func (s *Server) rpcBlockClose(sessID, blockID string, cc *clientConn) (any, err
 }
 
 func firstBlockInWindow(w *windowState) string {
-	for _, l := range w.layout.AllLayers() {
+	if w.layout == nil {
+		return ""
+	}
+	if w.layout.Tiled != nil && w.layout.Tiled.Tree != nil {
+		if id := w.layout.Tiled.Tree.FirstBlockID(); id != "" {
+			return id
+		}
+	}
+	for _, l := range w.layout.Floating {
 		if l.Tree != nil {
-			if ord := l.Tree.BlockOrder(); len(ord) > 0 {
-				return ord[0]
+			if id := l.Tree.FirstBlockID(); id != "" {
+				return id
 			}
 		}
 	}
@@ -1596,8 +1623,7 @@ func (s *Server) rpcMoveBlock(sessID string, params map[string]any, cc *clientCo
 		if dstWin.layout.Tiled.Tree.Root == nil {
 			dstWin.layout.Tiled.Tree = layout.NewTree(srcBlk.id)
 		} else {
-			ord := dstWin.layout.Tiled.Tree.BlockOrder()
-			_ = dstWin.layout.Tiled.Tree.Split(ord[len(ord)-1], dir, srcBlk.id)
+			_ = dstWin.layout.Tiled.Tree.Split(dstWin.layout.Tiled.Tree.LastBlockID(), dir, srcBlk.id)
 		}
 		srcBlk.windowID = dstWin.id
 		if tb, ok := srcBlk.runtime.(*TerminalBlock); ok {

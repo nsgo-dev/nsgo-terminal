@@ -38,13 +38,15 @@ func refFuzzyScore(query, title, subtitle, group string) (int, bool) {
 }
 
 func TestFuzzyScoreParity(t *testing.T) {
-	queries := []string{"", "  ", "sr", "Split Right", "split", "tok", "dark theme", "main", "xyz123", "中", "café", "b/s"}
+	queries := []string{"", "  ", "sr", "Split Right", "split", "tok", "dark theme", "main", "xyz123", "中", "café", "b/s", "tab main", "rose", "frappe", "tok th"}
 	cands := []struct{ title, sub, group string }{
 		{"Split Right", "", "Actions"},
 		{"Show Status Bar", "", "Actions"},
 		{"Tab 1", "Main", "Tabs"},
 		{"GitHub Dark Default", "", "Themes theme"},
 		{"TokyoNight Storm", "", "Themes theme"},
+		{"Rosé Pine", "", "Themes theme"},
+		{"Catppuccin Frappé", "", "Themes theme"},
 		{"server", "main* · /Users/dev/weft · working", "Panes"},
 		{"中文终端", "Café / build/src", "Panes"},
 	}

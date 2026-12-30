@@ -407,7 +407,7 @@ func (v View) renderSessionTree(cx *core.Scope, lastTapID *string, lastTapAt *ti
 			pulsing := ws.State == protocol.ProgramStateWorking || ws.State == protocol.ProgramStateBlocked
 			paneCount := 0
 			if w.Layout != nil && w.Layout.Tiled != nil && w.Layout.Tiled.Tree != nil {
-				paneCount = len(w.Layout.Tiled.Tree.BlockOrder())
+				paneCount = w.Layout.Tiled.Tree.BlockCount()
 			}
 
 			tabTestID := fmt.Sprintf("sidebar-tab-%d-%d", sIdx, wIdx)

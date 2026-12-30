@@ -93,6 +93,24 @@ func TestExtractQuickSelectItemsParity(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("ExtractQuickSelectItems mismatch:\n got=%+v\nwant=%+v", got, want)
 	}
+
+	// Multi-chunk parity test (>12 KiB) including a single >5 KiB line and boundary tokens.
+	var big strings.Builder
+	big.WriteString("head https://first.example.com/a\n")
+	for i := 0; i < 80; i++ {
+		big.WriteString("2026-12-26T12:00:00Z INFO plain log line without special triggers here number ok\n")
+	}
+	big.WriteString(strings.Repeat("x", 5000) + " /var/log/longline.log " + strings.Repeat("y", 200) + "\n")
+	for i := 0; i < 60; i++ {
+		big.WriteString("2026-12-26T12:00:00Z INFO another plain line without triggers ok\n")
+	}
+	big.WriteString("tail 10.20.30.40:9090 deadbeef0123 550e8400-e29b-41d4-a716-446655440000\n\n")
+	bigText := big.String()
+	gotBig := ExtractQuickSelectItems(bigText, 24)
+	wantBig := refExtractQuickSelectItems(bigText, 24)
+	if !reflect.DeepEqual(gotBig, wantBig) {
+		t.Fatalf("ExtractQuickSelectItems multi-chunk mismatch:\n got=%+v\nwant=%+v", gotBig, wantBig)
+	}
 }
 
 func TestFormatDroppedPaths(t *testing.T) {

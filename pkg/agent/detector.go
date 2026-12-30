@@ -37,13 +37,23 @@ const (
 var (
 	// Derived strictly from charmbracelet/x/ansi/parser.Table in init().
 	csiFastTable   [256]uint8
-	oscPutTable    [256]bool
+	oscStopTable   [256]uint8 // 0 = put/continue in OscStringState, 1 = stop/transition
 	utf8TrailTable [256]uint8
+	groundNonPrint [256]uint8 // 0 = printable ASCII (0x20..0x7e), 1 = control/UTF-8
+	lowerASCIITable [256]byte
 )
 
 func init() {
 	for b := 0; b < 256; b++ {
 		bb := byte(b)
+		if bb < 0x20 || bb >= 0x7f {
+			groundNonPrint[b] = 1
+		}
+		if bb >= 'A' && bb <= 'Z' {
+			lowerASCIITable[b] = bb + ('a' - 'A')
+		} else {
+			lowerASCIITable[b] = bb
+		}
 		nextEntry, actEntry := ansiparser.Table.Transition(ansiparser.CsiEntryState, bb)
 		nextParam, actParam := ansiparser.Table.Transition(ansiparser.CsiParamState, bb)
 		if nextEntry == ansiparser.CsiParamState && nextParam == ansiparser.CsiParamState {
@@ -54,8 +64,8 @@ func init() {
 		}
 
 		nextOsc, actOsc := ansiparser.Table.Transition(ansiparser.OscStringState, bb)
-		if (nextOsc == ansiparser.OscStringState && actOsc == ansiparser.PutAction) || bb == 0x9c {
-			oscPutTable[b] = true
+		if !((nextOsc == ansiparser.OscStringState && actOsc == ansiparser.PutAction) || bb == 0x9c) {
+			oscStopTable[b] = 1
 		}
 
 		nextGround, actGround := ansiparser.Table.Transition(ansiparser.GroundState, bb)
@@ -570,7 +580,7 @@ func (d *Detector) FeedOutput(raw []byte) {
 			d.mu.Unlock()
 			return
 		}
-		d.lowerBuf = appendLowerASCIIBytes(d.lowerBuf, d.recentBuf)
+		d.lowerBuf = appendLowerASCIIBytes(d.lowerBuf, d.recentWindowLocked())
 		if info, ok := infoFromBannerMask(matchBannerMaskLower(d.lowerBuf)); ok {
 			d.activeAgent = info
 			d.hasAgent = true
@@ -578,6 +588,9 @@ func (d *Detector) FeedOutput(raw []byte) {
 			d.mu.Unlock()
 			return
 		}
+	} else if !changed && d.explicitUntil.IsZero() {
+		d.mu.Unlock()
+		return
 	}
 
 	if !d.explicitUntil.IsZero() && d.now().Before(d.explicitUntil) {
@@ -652,6 +665,18 @@ func utf8TrailingBytes(lead byte) uint8 {
 	}
 }
 
+func (d *Detector) recentWindowLocked() []byte {
+	buf := d.recentBuf
+	if len(buf) <= maxRecentBytes {
+		return buf
+	}
+	trim := len(buf) - maxRecentBytes
+	for trim < len(buf) && !utf8.RuneStart(buf[trim]) {
+		trim++
+	}
+	return buf[trim:]
+}
+
 func compactRecentBuf(buf []byte) []byte {
 	if len(buf) <= maxRecentBytes {
 		return buf
@@ -707,8 +732,17 @@ func (d *Detector) appendStrippedLocked(raw []byte) bool {
 				// Bulk-scan contiguous printable ASCII and complete in-chunk UTF-8 runs.
 				start := i
 				for i < n {
+					for i+4 <= n {
+						if groundNonPrint[raw[i]]|groundNonPrint[raw[i+1]]|groundNonPrint[raw[i+2]]|groundNonPrint[raw[i+3]] != 0 {
+							break
+						}
+						i += 4
+					}
+					if i >= n {
+						break
+					}
 					b := raw[i]
-					if b >= 0x20 && b < 0x7f {
+					if groundNonPrint[b] == 0 {
 						i++
 						continue
 					}
@@ -750,7 +784,13 @@ func (d *Detector) appendStrippedLocked(raw []byte) bool {
 						}
 					} else if next == ']' {
 						j := i + 2
-						for j < n && oscPutTable[raw[j]] {
+						for j+4 <= n {
+							if oscStopTable[raw[j]]|oscStopTable[raw[j+1]]|oscStopTable[raw[j+2]]|oscStopTable[raw[j+3]] != 0 {
+								break
+							}
+							j += 4
+						}
+						for j < n && oscStopTable[raw[j]] == 0 {
 							j++
 						}
 						if j < n {
@@ -846,7 +886,10 @@ func (d *Detector) appendStrippedLocked(raw []byte) bool {
 
 	d.ansiState = state
 	d.utf8Rem = utf8Rem
-	d.recentBuf = compactRecentBuf(buf)
+	if len(buf) > maxSlack {
+		buf = compactRecentBuf(buf)
+	}
+	d.recentBuf = buf
 	return appended
 }
 
@@ -872,12 +915,37 @@ func appendLowerASCIIBytes(dst, src []byte) []byte {
 		dst = dst[:len(src)]
 	}
 	for i, c := range src {
-		if c >= 'A' && c <= 'Z' {
-			c += 'a' - 'A'
-		}
-		dst[i] = c
+		dst[i] = lowerASCIITable[c]
 	}
 	return dst
+}
+
+func trimSpaceBytesFast(b []byte) []byte {
+	start := 0
+	end := len(b)
+	for start < end {
+		c := b[start]
+		if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f' {
+			start++
+			continue
+		}
+		if c >= utf8.RuneSelf {
+			return bytes.TrimSpace(b[start:end])
+		}
+		break
+	}
+	for end > start {
+		c := b[end-1]
+		if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f' {
+			end--
+			continue
+		}
+		if c >= utf8.RuneSelf {
+			return bytes.TrimSpace(b[start:end])
+		}
+		break
+	}
+	return b[start:end]
 }
 
 const (
@@ -1052,23 +1120,35 @@ func matchNotifMaskString(s string) uint16 {
 // classifyAgentOutputBytes inspects the most recent plain-text terminal tail for
 // high-precision approval, working, error, and turn-complete signals via Aho-Corasick.
 func classifyAgentOutputBytes(kind Kind, tail []byte, curState string) (string, string) {
-	// Scan from newest non-empty lines backwards (top 8 lines capture live footer/prompts).
-	var recent [8][]byte
-	recentCount := 0
-	for end := len(tail); end >= 0 && recentCount < 8; {
-		nl := bytes.LastIndexByte(tail[:end], '\n')
-		ln := bytes.TrimSpace(tail[nl+1 : end])
-		if len(ln) > 0 {
-			recent[recentCount] = ln
-			recentCount++
+	// Scan tail forward using SIMD bytes.IndexByte into an 8-slot ring so we collect
+	// the newest 8 non-empty lines without per-line backward LastIndexByte scans.
+	var ring [8][]byte
+	totalNonEmpty := 0
+	for pos := 0; pos <= len(tail); {
+		rel := bytes.IndexByte(tail[pos:], '\n')
+		var end int
+		if rel >= 0 {
+			end = pos + rel
+		} else {
+			end = len(tail)
 		}
-		if nl < 0 {
+		ln := trimSpaceBytesFast(tail[pos:end])
+		if len(ln) > 0 {
+			ring[totalNonEmpty&7] = ln
+			totalNonEmpty++
+		}
+		if rel < 0 {
 			break
 		}
-		end = nl
+		pos = end + 1
 	}
-	if recentCount == 0 {
+	if totalNonEmpty == 0 {
 		return "", ""
+	}
+	recentCount := min(totalNonEmpty, 8)
+	var recent [8][]byte
+	for i := 0; i < recentCount; i++ {
+		recent[i] = ring[(totalNonEmpty-1-i)&7]
 	}
 
 	// Fold newest lines up to 616 bytes (matching prior cap) with '\n' separators so
@@ -1088,10 +1168,7 @@ func classifyAgentOutputBytes(kind Kind, tail []byte, curState string) (string, 
 			ln = ln[:rem]
 		}
 		for _, c := range ln {
-			if c >= 'A' && c <= 'Z' {
-				c += 'a' - 'A'
-			}
-			folded[n] = c
+			folded[n] = lowerASCIITable[c]
 			n++
 		}
 	}
