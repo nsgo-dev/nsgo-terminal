@@ -337,10 +337,14 @@ func (v View) Render(cx *core.Scope) core.Node {
 					core.Show{
 						When: func() bool {
 							store.Rev.Get()
-							if len(tiledBlockIDs()) > 0 {
+							w := store.ActiveWindow()
+							if w == nil || w.Layout == nil {
+								return true
+							}
+							if w.Layout.Tiled != nil && w.Layout.Tiled.Tree != nil && w.Layout.Tiled.Tree.Root != nil {
 								return false
 							}
-							if w := store.ActiveWindow(); w != nil && w.Layout != nil && len(w.Layout.Floating) > 0 {
+							if len(w.Layout.Floating) > 0 {
 								return false
 							}
 							return true
@@ -726,8 +730,8 @@ func (v View) Render(cx *core.Scope) core.Node {
 								fl := fl
 								title := "Float"
 								if fl.Tree != nil {
-									if order := fl.Tree.BlockOrder(); len(order) > 0 {
-										if blk := store.Blocks[order[0]]; blk != nil && blk.Title != "" {
+									if firstID := fl.Tree.FirstBlockID(); firstID != "" {
+										if blk := store.Blocks[firstID]; blk != nil && blk.Title != "" {
 											title = blk.Title
 										}
 									}

@@ -172,7 +172,7 @@ func (l Layout) equal(other Layout) bool {
 }
 
 func nodeEqual(a, b *Node) bool {
-	if a == nil && b == nil {
+	if a == b {
 		return true
 	}
 	if a == nil || b == nil {
@@ -183,6 +183,9 @@ func nodeEqual(a, b *Node) bool {
 	}
 	if !paneLayoutEqual(a.Pane, b.Pane) {
 		return false
+	}
+	if a.First == b.First && a.Second == b.Second {
+		return true
 	}
 	return nodeEqual(a.First, b.First) && nodeEqual(a.Second, b.Second)
 }

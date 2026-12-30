@@ -56,7 +56,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 				zoomed := win != nil && win.Layout != nil && win.Layout.ZoomedBlockID != ""
 				paneCount := 0
 				if win != nil && win.Layout != nil && win.Layout.Tiled != nil && win.Layout.Tiled.Tree != nil {
-					paneCount = len(win.Layout.Tiled.Tree.BlockOrder())
+					paneCount = win.Layout.Tiled.Tree.BlockCount()
 				}
 				fontSize := store.Settings.Get().FontSize
 

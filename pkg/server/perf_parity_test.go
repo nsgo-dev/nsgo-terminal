@@ -233,6 +233,8 @@ func TestSearchTerminalTextMultiMatchParity(t *testing.T) {
 
 func TestIndexFoldASCIIEdgeCases(t *testing.T) {
 	longHay := strings.Repeat("abcde12345", 500) + "Target_Hit" + strings.Repeat("xyz", 500)
+	hugeLower := strings.Repeat("abcdefghij", 2000) + "eRrOr" + strings.Repeat("klmnop", 100)
+	hugeUpper := strings.Repeat("ABCDEFGHIJ", 2000) + "error" + strings.Repeat("KLMNOP", 100)
 	cases := []struct {
 		hay    string
 		needle string
@@ -243,8 +245,12 @@ func TestIndexFoldASCIIEdgeCases(t *testing.T) {
 		{"Hello World", "w", 6},
 		{"Hello World", "h", 0},
 		{"123:ERROR", ":error", 3},
+		{"xxAByy", "ab", 2},
+		{"xxError", "error", 2},
 		{longHay, "target_hit", 5000},
 		{longHay, "missing_token", -1},
+		{hugeLower, "error", 20000},
+		{hugeUpper, "error", 20000},
 	}
 	for _, tc := range cases {
 		if got := indexFoldASCII(tc.hay, tc.needle); got != tc.want {

@@ -467,7 +467,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 						return false
 					}
 					_, w := findWindow(hid)
-					return w != nil && w.Layout != nil && w.Layout.Tiled != nil && w.Layout.Tiled.Tree != nil && len(w.Layout.Tiled.Tree.BlockOrder()) > 1
+					return w != nil && w.Layout != nil && w.Layout.Tiled != nil && w.Layout.Tiled.Tree != nil && w.Layout.Tiled.Tree.HasMultipleBlocks()
 				},
 				Then: func(cx *core.Scope) core.Node {
 					popMotion := core.NewMotion(cx, &motion.BarSlideDownEnter)

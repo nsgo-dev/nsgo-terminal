@@ -75,49 +75,77 @@ func ExtractQuickSelectItems(text string, limit int) []QuickSelectItem {
 		})
 	}
 
-	// Scan newest lines first without splitting the entire scrollback upfront.
-	for end := len(text); end >= 0 && len(out) < limit; {
-		nl := strings.LastIndexByte(text[:end], '\n')
-		line := text[nl+1 : end]
-		if len(line) >= 3 && hasNonSpace(line) {
-			hasSlash := strings.IndexByte(line, '/') >= 0
-			hasURL := hasSlash && strings.Contains(line, "://")
-			if hasURL {
-				scanURLs(line, add)
-			}
-			if len(line) >= 36 && strings.IndexByte(line[8:len(line)-27], '-') >= 0 {
-				scanUUIDs(line, add)
-			}
-			if hasSlash || strings.IndexByte(line, '~') >= 0 {
-				scanPaths(line, hasURL, add)
-			}
-			if len(line) >= 7 && strings.IndexByte(line[1:len(line)-5], '.') >= 0 {
-				scanIPv4s(line, add)
-			}
-			if len(line) >= 7 && len(out) < limit {
-				scanSHAs(line, add)
+	// Scan newest lines first in reverse 4 KiB chunks, locating newlines and token
+	// trigger bytes forward with stdlib SIMD strings.IndexByte instead of per-line LastIndexByte.
+	const chunkSize = 4096
+	var nlStack [256]int
+
+	for end := len(text); end > 0 && len(out) < limit; {
+		chunkStart := 0
+		if end > chunkSize {
+			probe := end - chunkSize
+			if rel := strings.IndexByte(text[probe:end], '\n'); rel >= 0 {
+				chunkStart = probe + rel + 1
+			} else if nl := strings.LastIndexByte(text[:probe], '\n'); nl >= 0 {
+				chunkStart = nl + 1
 			}
 		}
-		if nl < 0 {
+		chunk := text[chunkStart:end]
+
+		chunkHasSlash := strings.IndexByte(chunk, '/') >= 0
+		chunkHasURL := chunkHasSlash && strings.Contains(chunk, "://")
+		chunkHasTilde := strings.IndexByte(chunk, '~') >= 0
+		chunkHasDash := strings.IndexByte(chunk, '-') >= 0
+		chunkHasDot := strings.IndexByte(chunk, '.') >= 0
+
+		nlOffsets := nlStack[:0]
+		for off := 0; off < len(chunk); {
+			rel := strings.IndexByte(chunk[off:], '\n')
+			if rel < 0 {
+				break
+			}
+			nlOffsets = append(nlOffsets, off+rel)
+			off += rel + 1
+		}
+
+		lineEnd := len(chunk)
+		for idx := len(nlOffsets); idx >= 0 && len(out) < limit; idx-- {
+			lineStart := 0
+			if idx > 0 {
+				lineStart = nlOffsets[idx-1] + 1
+			}
+			line := chunk[lineStart:lineEnd]
+			lineEnd = lineStart - 1
+			if len(line) >= 3 {
+				hasSlash := chunkHasSlash && strings.IndexByte(line, '/') >= 0
+				hasURL := chunkHasURL && hasSlash && strings.Contains(line, "://")
+				if hasURL {
+					scanURLs(line, add)
+				}
+				if chunkHasDash && len(line) >= 36 && strings.IndexByte(line[8:len(line)-27], '-') >= 0 {
+					scanUUIDs(line, add)
+				}
+				if hasSlash || (chunkHasTilde && strings.IndexByte(line, '~') >= 0) {
+					scanPaths(line, hasURL, add)
+				}
+				if chunkHasDot && len(line) >= 7 && strings.IndexByte(line[1:len(line)-5], '.') >= 0 {
+					scanIPv4s(line, add)
+				}
+				if len(line) >= 7 && len(out) < limit {
+					scanSHAs(line, add)
+				}
+			}
+		}
+
+		if chunkStart == 0 {
 			break
 		}
-		end = nl
+		end = chunkStart - 1
 	}
 	if out == nil {
 		return []QuickSelectItem{}
 	}
 	return out
-}
-
-func hasNonSpace(s string) bool {
-	for i := 0; i < len(s); i++ {
-		switch s[i] {
-		case ' ', '\t', '\r', '\n', '\v', '\f':
-		default:
-			return true
-		}
-	}
-	return false
 }
 
 // scanURLs matches `https?://[^\s"'<>)\]]+` without regexp overhead.

@@ -1763,8 +1763,37 @@ func lowerASCIIByte(b byte) byte {
 	return b
 }
 
+// asciiFreqRank ranks ASCII bytes from rarest (lowest) to most common (highest)
+// in typical terminal logs and source code so case-insensitive search anchors on
+// the rarest byte of the needle.
+var asciiFreqRank = func() [256]uint8 {
+	var r [256]uint8
+	for i := range r {
+		r[i] = 2
+	}
+	// Digits are moderately common in timestamps/logs.
+	for c := '0'; c <= '9'; c++ {
+		r[c] = 8
+	}
+	r[' '] = 60
+	r['/'] = 12
+	r['.'] = 14
+	r['-'] = 14
+	r['_'] = 10
+	r[':'] = 10
+	// Lowercase letters ordered roughly rarest -> most common in English/code logs.
+	letters := "zqxjkvbpygfwmucldhroisnate"
+	for idx := 0; idx < len(letters); idx++ {
+		rank := uint8(20 + idx)
+		r[letters[idx]] = rank
+		r[letters[idx]-('a'-'A')] = rank
+	}
+	return r
+}()
+
 // indexFoldASCII finds the first index of lowerNeedle (which must be non-empty lowercase ASCII)
-// in s using stdlib SIMD strings.IndexByte and inline ASCII folding without allocating.
+// in s using stdlib SIMD strings.IndexByte anchored on the rarest byte of lowerNeedle, with
+// single-case fast paths and inline second-byte verification without allocating.
 func indexFoldASCII(s, lowerNeedle string) int {
 	nLen := len(lowerNeedle)
 	if nLen == 0 {
@@ -1773,30 +1802,122 @@ func indexFoldASCII(s, lowerNeedle string) int {
 	if nLen > len(s) {
 		return -1
 	}
-	lo := lowerNeedle[0]
-	limit := len(s) - nLen + 1
+
+	// Pick rarest byte as SIMD anchor and second-rarest byte as inline pre-filter.
+	anchorIdx := 0
+	bestRank := asciiFreqRank[lowerNeedle[0]]
+	for i := 1; i < nLen; i++ {
+		if rk := asciiFreqRank[lowerNeedle[i]]; rk < bestRank {
+			bestRank = rk
+			anchorIdx = i
+		}
+	}
+
+	checkIdx := 0
+	if nLen > 1 {
+		if anchorIdx == 0 {
+			checkIdx = nLen - 1
+		}
+		bestCheckRank := asciiFreqRank[lowerNeedle[checkIdx]]
+		for i := 0; i < nLen; i++ {
+			if i == anchorIdx {
+				continue
+			}
+			if rk := asciiFreqRank[lowerNeedle[i]]; rk < bestCheckRank {
+				bestCheckRank = rk
+				checkIdx = i
+			}
+		}
+	}
+
+	lo := lowerNeedle[anchorIdx]
+	checkLo := lowerNeedle[checkIdx]
+	checkHi := checkLo
+	if checkLo >= 'a' && checkLo <= 'z' {
+		checkHi = checkLo - ('a' - 'A')
+	}
+
+	searchStart := anchorIdx
+	searchEnd := len(s) - nLen + 1 + anchorIdx
+
 	if lo < 'a' || lo > 'z' {
-		for i := 0; i < limit; {
-			off := strings.IndexByte(s[i:limit], lo)
+		for i := searchStart; i < searchEnd; {
+			off := strings.IndexByte(s[i:searchEnd], lo)
 			if off < 0 {
 				return -1
 			}
-			pos := i + off
-			if nLen == 1 || equalFoldLowerASCII(s[pos:pos+nLen], lowerNeedle) {
+			hit := i + off
+			pos := hit - anchorIdx
+			if nLen == 1 {
 				return pos
 			}
-			i = pos + 1
+			c2 := s[pos+checkIdx]
+			if (c2 == checkLo || c2 == checkHi || c2 >= utf8.RuneSelf) &&
+				(nLen == 2 && c2 < utf8.RuneSelf || equalFoldLowerASCIIAll(s[pos:pos+nLen], lowerNeedle)) {
+				return pos
+			}
+			i = hit + 1
 		}
 		return -1
 	}
 
 	hi := lo - ('a' - 'A')
-	const chunkSize = 4096
-	for chunkStart := 0; chunkStart < limit; chunkStart += chunkSize {
-		chunkEnd := min(chunkStart+chunkSize, limit)
+	const chunkSize = 16 * 1024
+	for chunkStart := searchStart; chunkStart < searchEnd; chunkStart += chunkSize {
+		chunkEnd := min(chunkStart+chunkSize, searchEnd)
 		chunk := s[chunkStart:chunkEnd]
 		loOff := strings.IndexByte(chunk, lo)
 		hiOff := strings.IndexByte(chunk, hi)
+		if loOff < 0 && hiOff < 0 {
+			continue
+		}
+		if hiOff < 0 {
+			for loOff >= 0 {
+				pos := chunkStart + loOff - anchorIdx
+				if nLen == 1 {
+					return pos
+				}
+				c2 := s[pos+checkIdx]
+				if (c2 == checkLo || c2 == checkHi || c2 >= utf8.RuneSelf) &&
+					(nLen == 2 && c2 < utf8.RuneSelf || equalFoldLowerASCIIAll(s[pos:pos+nLen], lowerNeedle)) {
+					return pos
+				}
+				next := loOff + 1
+				if next >= len(chunk) {
+					break
+				}
+				rel := strings.IndexByte(chunk[next:], lo)
+				if rel < 0 {
+					break
+				}
+				loOff = next + rel
+			}
+			continue
+		}
+		if loOff < 0 {
+			for hiOff >= 0 {
+				pos := chunkStart + hiOff - anchorIdx
+				if nLen == 1 {
+					return pos
+				}
+				c2 := s[pos+checkIdx]
+				if (c2 == checkLo || c2 == checkHi || c2 >= utf8.RuneSelf) &&
+					(nLen == 2 && c2 < utf8.RuneSelf || equalFoldLowerASCIIAll(s[pos:pos+nLen], lowerNeedle)) {
+					return pos
+				}
+				next := hiOff + 1
+				if next >= len(chunk) {
+					break
+				}
+				rel := strings.IndexByte(chunk[next:], hi)
+				if rel < 0 {
+					break
+				}
+				hiOff = next + rel
+			}
+			continue
+		}
+
 		for loOff >= 0 || hiOff >= 0 {
 			var off int
 			var fromLo bool
@@ -1806,8 +1927,13 @@ func indexFoldASCII(s, lowerNeedle string) int {
 			} else {
 				off = hiOff
 			}
-			pos := chunkStart + off
-			if nLen == 1 || equalFoldLowerASCII(s[pos:pos+nLen], lowerNeedle) {
+			pos := chunkStart + off - anchorIdx
+			if nLen == 1 {
+				return pos
+			}
+			c2 := s[pos+checkIdx]
+			if (c2 == checkLo || c2 == checkHi || c2 >= utf8.RuneSelf) &&
+				(nLen == 2 && c2 < utf8.RuneSelf || equalFoldLowerASCIIAll(s[pos:pos+nLen], lowerNeedle)) {
 				return pos
 			}
 			next := off + 1
@@ -1837,10 +1963,10 @@ func indexFoldASCII(s, lowerNeedle string) int {
 	return -1
 }
 
-// equalFoldLowerASCII reports whether cand (same length as lowerNeedle, with byte 0 already matched)
+// equalFoldLowerASCIIAll reports whether cand (same length as lowerNeedle)
 // equals lowerNeedle under ASCII case-folding, falling back to strings.EqualFold if non-ASCII bytes appear.
-func equalFoldLowerASCII(cand, lowerNeedle string) bool {
-	for j := 1; j < len(lowerNeedle); j++ {
+func equalFoldLowerASCIIAll(cand, lowerNeedle string) bool {
+	for j := 0; j < len(lowerNeedle); j++ {
 		c := cand[j]
 		if c >= utf8.RuneSelf {
 			return strings.EqualFold(cand, lowerNeedle)

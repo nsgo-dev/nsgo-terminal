@@ -795,6 +795,14 @@ func (t *Tree) FirstBlockID() string {
 	return firstLeafID(t.Root)
 }
 
+// LastBlockID returns the last leaf block ID in depth-first order, or "" if empty.
+func (t *Tree) LastBlockID() string {
+	if t == nil {
+		return ""
+	}
+	return lastLeafID(t.Root)
+}
+
 // BlockCount returns the number of leaf blocks in the tree without allocating.
 func (t *Tree) BlockCount() int {
 	if t == nil {
