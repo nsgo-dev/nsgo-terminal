@@ -367,8 +367,11 @@ func (v View) Render(cx *core.Scope) core.Node {
 			}
 			var matched []themeMatch
 			themeGroup := tr.GroupThemes + " theme"
+			// Pre-score the constant themeGroup once instead of re-scanning it for all 400+ themes.
+			groupScore, groupOK := scoreField(q, themeGroup)
+			groupASCII := isASCIIString(themeGroup)
 			for _, name := range theme.GhosttyThemes() {
-				if sc, ok := fuzzyScoreLower(q, qASCII, name, "", themeGroup); ok {
+				if sc, ok := fuzzyScoreLowerWithGroup(q, qASCII, name, themeGroup, groupScore, groupOK, groupASCII); ok {
 					matched = append(matched, themeMatch{name: name, score: sc})
 				}
 			}
@@ -863,11 +866,27 @@ func formatShortcut(s string) string {
 	if s == "" {
 		return ""
 	}
-	parts := strings.Fields(s)
-	for i, part := range parts {
-		tokens := strings.Split(part, "+")
-		var b strings.Builder
-		for _, tok := range tokens {
+	var b strings.Builder
+	b.Grow(len(s))
+	wrotePart := false
+	for i := 0; i < len(s); {
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r') {
+			i++
+		}
+		if i >= len(s) {
+			break
+		}
+		start := i
+		for i < len(s) && s[i] != ' ' && s[i] != '\t' && s[i] != '\n' && s[i] != '\r' {
+			i++
+		}
+		part := s[start:i]
+		if wrotePart {
+			b.WriteByte(' ')
+		}
+		wrotePart = true
+		for rest := part; ; {
+			tok, after, hasPlus := strings.Cut(rest, "+")
 			switch tok {
 			case "mod":
 				b.WriteString("⌘")
@@ -878,12 +897,19 @@ func formatShortcut(s string) string {
 			case "ctrl":
 				b.WriteString("⌃")
 			default:
-				b.WriteString(strings.ToUpper(tok))
+				if len(tok) == 1 && tok[0] >= 'a' && tok[0] <= 'z' {
+					b.WriteByte(tok[0] - ('a' - 'A'))
+				} else {
+					b.WriteString(strings.ToUpper(tok))
+				}
 			}
+			if !hasPlus {
+				break
+			}
+			rest = after
 		}
-		parts[i] = b.String()
 	}
-	return strings.Join(parts, " ")
+	return b.String()
 }
 
 var wordBoundaryTable = func() [256]bool {
@@ -961,11 +987,89 @@ func fuzzyScoreLower(q string, qASCII bool, title, subtitle, group string) (int,
 	return best, true
 }
 
+func fuzzyScoreLowerWithGroup(q string, qASCII bool, title, group string, groupScore int, groupOK, groupASCII bool) (int, bool) {
+	if q == "" {
+		return 0, true
+	}
+	if qASCII && len(q) <= 128 {
+		best := -1
+		tASCII := true
+		tQi := 0
+		if sc, ok, ascii, matchedPrefix := scoreFieldASCII(q, title, !groupOK); ok {
+			best = sc + 200
+		} else {
+			tASCII = ascii
+			tQi = matchedPrefix
+		}
+		if groupOK && groupScore > best {
+			best = groupScore
+		}
+		if best < 0 && group != "" {
+			if tASCII && groupASCII {
+				if tQi == 0 && q[0] != ' ' {
+					return 0, false
+				}
+				qi := tQi
+				if qi < len(q) && q[qi] == ' ' {
+					qi++
+				}
+				if qi < len(q) && q[qi] == ' ' {
+					qi++
+				}
+				if qi < len(q) {
+					qi = advanceSubseqASCII(q, qi, group)
+				}
+				if qi < len(q) {
+					return 0, false
+				}
+				combLen := len(title) + len(group) + 2
+				if combLen <= 256 {
+					var comb [256]byte
+					n := copy(comb[:], title)
+					comb[n] = ' '
+					comb[n+1] = ' '
+					n += 2
+					n += copy(comb[n:], group)
+					if sc, ok := scoreFieldASCIIBytes(q, comb[:n]); ok {
+						best = sc - 20
+					}
+				} else if sc, ok := scoreFieldCombined(q, title, "", group); ok {
+					best = sc - 20
+				}
+			} else if sc, ok := scoreFieldCombined(q, title, "", group); ok {
+				best = sc - 20
+			}
+		}
+		if best < 0 {
+			return 0, false
+		}
+		return best, true
+	}
+	best := -1
+	if sc, ok := scoreField(q, title); ok {
+		best = sc + 200
+	}
+	if groupOK && groupScore > best {
+		best = groupScore
+	}
+	if best < 0 && group != "" {
+		if sc, ok := scoreField(q, title+"  "+group); ok {
+			best = sc - 20
+		}
+	}
+	if best < 0 {
+		return 0, false
+	}
+	return best, true
+}
+
 func fuzzyScoreLowerASCII[Q ~string | ~[]byte](q Q, title, subtitle, group string) (int, bool) {
+	hasExtra := subtitle != "" || group != ""
+	maxFieldScore := max(1000, 200+60*len(q))
 	best := -1
 	tASCII := true
 	tQi := 0
-	if sc, ok, ascii, matchedPrefix := scoreFieldASCII(q, title); ok {
+	if sc, ok, ascii, matchedPrefix := scoreFieldASCII(q, title, hasExtra); ok {
 		// Title matches take clear precedence over subtitle or group matches.
 		best = sc + 200
 	} else {
@@ -974,8 +1078,8 @@ func fuzzyScoreLowerASCII[Q ~string | ~[]byte](q Q, title, subtitle, group strin
 	}
 	sASCII := true
 	sQi := 0
-	if subtitle != "" {
-		if sc, ok, ascii, matchedPrefix := scoreFieldASCII(q, subtitle); ok {
+	if subtitle != "" && best < maxFieldScore+60 {
+		if sc, ok, ascii, matchedPrefix := scoreFieldASCII(q, subtitle, best < 0 && group != ""); ok {
 			if sc+60 > best {
 				best = sc + 60
 			}
@@ -984,51 +1088,52 @@ func fuzzyScoreLowerASCII[Q ~string | ~[]byte](q Q, title, subtitle, group strin
 			sQi = matchedPrefix
 		}
 	}
-	gASCII := true
-	if group != "" {
-		if sc, ok, ascii, _ := scoreFieldASCII(q, group); ok {
+	if group != "" && best < maxFieldScore {
+		if sc, ok, _, _ := scoreFieldASCII(q, group, false); ok {
 			if sc > best {
 				best = sc
 			}
-		} else {
-			gASCII = ascii
 		}
 	}
-	if best < 0 && (subtitle != "" || group != "") {
-		if tASCII && sASCII && gASCII {
+	if best < 0 && hasExtra {
+		if tASCII && sASCII {
 			// Since q is trimmed (q[0] != ' '), a cross-field match in "title subtitle group"
 			// is impossible if neither title nor subtitle matched q[0], or if the remaining
 			// suffix of q after title's maximal prefix cannot be matched across " subtitle group".
 			if tQi == 0 && sQi == 0 && q[0] != ' ' {
 				return 0, false
 			}
-			qi := tQi
-			if qi < len(q) && q[qi] == ' ' {
-				qi++
-			}
-			if qi < len(q) && subtitle != "" {
-				qi = advanceSubseqASCII(q, qi, subtitle)
-			}
-			if qi < len(q) && q[qi] == ' ' {
-				qi++
-			}
-			if qi < len(q) && group != "" {
-				qi = advanceSubseqASCII(q, qi, group)
-			}
-			if qi < len(q) {
-				return 0, false
-			}
-			combLen := len(title) + len(subtitle) + len(group) + 2
-			if combLen <= 256 {
-				var comb [256]byte
-				n := copy(comb[:], title)
-				comb[n] = ' '
-				n++
-				n += copy(comb[n:], subtitle)
-				comb[n] = ' '
-				n++
-				n += copy(comb[n:], group)
-				if sc, ok := scoreFieldASCIIBytes(q, comb[:n]); ok {
+			if group == "" || isASCIIString(group) {
+				qi := tQi
+				if qi < len(q) && q[qi] == ' ' {
+					qi++
+				}
+				if qi < len(q) && subtitle != "" {
+					qi = advanceSubseqASCII(q, qi, subtitle)
+				}
+				if qi < len(q) && q[qi] == ' ' {
+					qi++
+				}
+				if qi < len(q) && group != "" {
+					qi = advanceSubseqASCII(q, qi, group)
+				}
+				if qi < len(q) {
+					return 0, false
+				}
+				combLen := len(title) + len(subtitle) + len(group) + 2
+				if combLen <= 256 {
+					var comb [256]byte
+					n := copy(comb[:], title)
+					comb[n] = ' '
+					n++
+					n += copy(comb[n:], subtitle)
+					comb[n] = ' '
+					n++
+					n += copy(comb[n:], group)
+					if sc, ok := scoreFieldASCIIBytes(q, comb[:n]); ok {
+						best = sc - 20
+					}
+				} else if sc, ok := scoreFieldCombined(q, title, subtitle, group); ok {
 					best = sc - 20
 				}
 			} else if sc, ok := scoreFieldCombined(q, title, subtitle, group); ok {
@@ -1072,19 +1177,22 @@ func upperASCIIByte(b byte) byte {
 
 // scoreFieldASCII scores lowercase ASCII query q against target in a single pass for non-matches.
 // Returns (score, matched, isASCII, matchedPrefixLen).
-func scoreFieldASCII[Q ~string | ~[]byte](q Q, target string) (int, bool, bool, int) {
+// When needPrefix is false, the scan exits early once fewer bytes remain in target than unmatched bytes in q.
+func scoreFieldASCII[Q ~string | ~[]byte](q Q, target string, needPrefix bool) (int, bool, bool, int) {
 	qLen := len(q)
 	tLen := len(target)
 	if tLen < qLen {
+		if !needPrefix {
+			return 0, false, true, 0
+		}
 		qi := 0
 		qCur := q[0]
 		qHi := upperASCIIByte(qCur)
+		var hiBits byte
 		for ti := 0; ti < tLen; ti++ {
 			c := target[ti]
+			hiBits |= c
 			if c != qCur && c != qHi {
-				if c >= utf8.RuneSelf {
-					return 0, false, false, qi
-				}
 				continue
 			}
 			qi++
@@ -1093,49 +1201,97 @@ func scoreFieldASCII[Q ~string | ~[]byte](q Q, target string) (int, bool, bool, 
 				qHi = upperASCIIByte(qCur)
 			}
 		}
+		if hiBits >= utf8.RuneSelf {
+			return 0, false, false, qi
+		}
 		return 0, false, true, qi
 	}
 
-	// Single-pass subsequence scan that simultaneously verifies ASCII and tracks
-	// exact/prefix/contiguous-substring conditions so ~95% non-matches finish in 1 pass.
-	qi := 0
-	qCur := q[0]
-	qHi := upperASCIIByte(qCur)
-	score := 200
-	prevIdx := -2
+	// Phase 1: tight scan for q[0] with branchless UTF-8 detection.
+	q0 := q[0]
+	q0Hi := upperASCIIByte(q0)
+	firstLimit := tLen
+	if !needPrefix {
+		firstLimit = tLen - qLen + 1
+	}
+	var hiBits byte
 	firstMatch := -1
-	contiguous := true
-	for ti := 0; ti < tLen; ti++ {
+	for ti := 0; ti < firstLimit; ti++ {
 		c := target[ti]
-		if c != qCur && c != qHi {
-			if c >= utf8.RuneSelf {
-				sc, ok := scoreField(string(q), target)
-				return sc, ok, false, qLen
+		hiBits |= c
+		if c == q0 || c == q0Hi {
+			firstMatch = ti
+			break
+		}
+	}
+	if firstMatch < 0 {
+		if hiBits >= utf8.RuneSelf {
+			sc, ok := scoreField(string(q), target)
+			return sc, ok, false, 0
+		}
+		return 0, false, true, 0
+	}
+
+	score := 200
+	if firstMatch == 0 || wordBoundaryTable[target[firstMatch-1]] {
+		score += 36
+	}
+	if qLen == 1 {
+		for k := firstMatch + 1; k < tLen; k++ {
+			hiBits |= target[k]
+		}
+		if hiBits >= utf8.RuneSelf {
+			sc, ok := scoreField(string(q), target)
+			return sc, ok, false, 1
+		}
+		if firstMatch == 0 {
+			if tLen == 1 {
+				return 1000, true, true, 1
 			}
+			return 850 - min(tLen-1, 80), true, true, 1
+		}
+		bonus := 0
+		if wordBoundaryTable[target[firstMatch-1]] {
+			bonus = 80
+		}
+		return 650 + bonus - min(firstMatch*2, 100), true, true, 1
+	}
+
+	// Phase 2: continue matching q[1:] from firstMatch+1.
+	qi := 1
+	qCur := q[1]
+	qHi := upperASCIIByte(qCur)
+	prevIdx := firstMatch
+	contiguous := true
+	for ti := firstMatch + 1; ti < tLen; ti++ {
+		if !needPrefix && tLen-ti < qLen-qi {
+			break
+		}
+		c := target[ti]
+		hiBits |= c
+		if c != qCur && c != qHi {
 			continue
 		}
-		if qi == 0 {
-			firstMatch = ti
-		} else if ti != prevIdx+1 {
+		if ti != prevIdx+1 {
 			contiguous = false
 		}
-		if ti == 0 || wordBoundaryTable[target[ti-1]] {
+		if wordBoundaryTable[target[ti-1]] {
 			score += 36
 		}
 		if ti == prevIdx+1 {
 			score += 24
-		} else if prevIdx >= 0 {
+		} else {
 			score -= min(ti-prevIdx-1, 12)
 		}
 		prevIdx = ti
 		qi++
 		if qi == qLen {
-			// Verify remaining bytes are ASCII so Unicode targets get exact rune-based scoring.
 			for k := ti + 1; k < tLen; k++ {
-				if target[k] >= utf8.RuneSelf {
-					sc, ok := scoreField(string(q), target)
-					return sc, ok, false, qLen
-				}
+				hiBits |= target[k]
+			}
+			if hiBits >= utf8.RuneSelf {
+				sc, ok := scoreField(string(q), target)
+				return sc, ok, false, qLen
 			}
 			if contiguous {
 				if firstMatch == 0 {
@@ -1164,6 +1320,10 @@ func scoreFieldASCII[Q ~string | ~[]byte](q Q, target string) (int, bool, bool, 
 		}
 		qCur = q[qi]
 		qHi = upperASCIIByte(qCur)
+	}
+	if hiBits >= utf8.RuneSelf {
+		sc, ok := scoreField(string(q), target)
+		return sc, ok, false, qi
 	}
 	return 0, false, true, qi
 }

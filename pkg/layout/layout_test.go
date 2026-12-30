@@ -385,4 +385,106 @@ func TestWindowLayoutFloatingZOrderAndZoom(t *testing.T) {
 	if wl.FindLayer("b2") != nil {
 		t.Fatal("b2 should no longer be found after CloseLayer")
 	}
+
+	// ForEachBlock visits tiled then floating in ZIndex order and supports early stop.
+	var visited []string
+	wl.ForEachBlock(func(id string) bool {
+		visited = append(visited, id)
+		return true
+	})
+	if !reflect.DeepEqual(visited, []string{"b1", "b4", "b3"}) {
+		t.Fatalf("ForEachBlock = %v, want [b1 b4 b3]", visited)
+	}
+	var stopped []string
+	wl.ForEachBlock(func(id string) bool {
+		stopped = append(stopped, id)
+		return len(stopped) < 2
+	})
+	if !reflect.DeepEqual(stopped, []string{"b1", "b4"}) {
+		t.Fatalf("ForEachBlock early stop = %v, want [b1 b4]", stopped)
+	}
+}
+
+func TestFocusDirectionPruningParity16(t *testing.T) {
+	tr, ids := buildBenchTree(16)
+	rects := tr.Rects()
+	dirs := []Direction{DirLeft, DirRight, DirUp, DirDown}
+
+	refFocus := func(fromID string, dir Direction) (string, bool) {
+		src, ok := rects[fromID]
+		if !ok {
+			return "", false
+		}
+		srcCX := src.X + src.W/2
+		srcCY := src.Y + src.H/2
+		var best focusCandidate
+		hasBest := false
+		for id, r := range rects {
+			if id == fromID {
+				continue
+			}
+			var primaryGap, overlapLen, perpGap, centerDist float64
+			switch dir {
+			case DirLeft:
+				if r.X+r.W > src.X+geomEps {
+					continue
+				}
+				primaryGap = max(0, src.X-(r.X+r.W))
+				overlapLen = min(src.Y+src.H, r.Y+r.H) - max(src.Y, r.Y)
+				perpGap = max(0, -overlapLen)
+				centerDist = math.Abs((r.Y + r.H/2) - srcCY)
+			case DirRight:
+				if r.X < src.X+src.W-geomEps {
+					continue
+				}
+				primaryGap = max(0, r.X-(src.X+src.W))
+				overlapLen = min(src.Y+src.H, r.Y+r.H) - max(src.Y, r.Y)
+				perpGap = max(0, -overlapLen)
+				centerDist = math.Abs((r.Y + r.H/2) - srcCY)
+			case DirUp:
+				if r.Y+r.H > src.Y+geomEps {
+					continue
+				}
+				primaryGap = max(0, src.Y-(r.Y+r.H))
+				overlapLen = min(src.X+src.W, r.X+r.W) - max(src.X, r.X)
+				perpGap = max(0, -overlapLen)
+				centerDist = math.Abs((r.X + r.W/2) - srcCX)
+			case DirDown:
+				if r.Y < src.Y+src.H-geomEps {
+					continue
+				}
+				primaryGap = max(0, r.Y-(src.Y+src.H))
+				overlapLen = min(src.X+src.W, r.X+r.W) - max(src.X, r.X)
+				perpGap = max(0, -overlapLen)
+				centerDist = math.Abs((r.X + r.W/2) - srcCX)
+			}
+			c := focusCandidate{
+				id:         id,
+				rect:       r,
+				overlaps:   overlapLen > geomEps,
+				primaryGap: primaryGap,
+				perpGap:    perpGap,
+				centerDist: centerDist,
+				overlapLen: overlapLen,
+			}
+			if !hasBest || isBetterFocusCandidate(&c, &best) {
+				best = c
+				hasBest = true
+			}
+		}
+		if !hasBest {
+			return "", false
+		}
+		return best.id, true
+	}
+
+	for _, id := range ids {
+		for _, dir := range dirs {
+			gotID, gotOK := tr.FocusDirection(id, dir)
+			wantID, wantOK := refFocus(id, dir)
+			if gotID != wantID || gotOK != wantOK {
+				t.Fatalf("FocusDirection(%q, %q) = (%q, %v), want (%q, %v)", id, dir, gotID, gotOK, wantID, wantOK)
+			}
+		}
+	}
 }

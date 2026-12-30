@@ -970,10 +970,14 @@ func (b *TerminalBlock) Format(params client.TerminalFormatParams) client.Termin
 	case "json":
 		plain := sliceLines(b.term.Text(), rows, params.Scrollback, params.Lines, params.Trim)
 		lines := strings.Split(plain, "\n")
-		encoded, _ := segjson.Marshal(map[string]any{
-			"cols":  cols,
-			"rows":  rows,
-			"lines": lines,
+		encoded, _ := segjson.Marshal(struct {
+			Cols  int      `json:"cols"`
+			Rows  int      `json:"rows"`
+			Lines []string `json:"lines"`
+		}{
+			Cols:  cols,
+			Rows:  rows,
+			Lines: lines,
 		})
 		return client.TerminalFormatResult{
 			BlockID: b.id,
@@ -1662,6 +1666,10 @@ func searchTerminalText(text, query string, useRegex, caseSensitive bool, limit 
 		if strings.IndexByte(needle, '\n') >= 0 {
 			return matches, 0, nil
 		}
+		var finder asciiFoldFinder
+		if !caseSensitive {
+			finder = newASCIIFoldFinder(needle)
+		}
 		total := 0
 		lineNum := 1
 		pos := 0
@@ -1670,20 +1678,12 @@ func searchTerminalText(text, query string, useRegex, caseSensitive bool, limit 
 			if caseSensitive {
 				rel = strings.Index(text[pos:], needle)
 			} else {
-				rel = indexFoldASCII(text[pos:], needle)
+				rel = finder.index(text[pos:])
 			}
 			if rel < 0 {
 				break
 			}
 			matchIdx := pos + rel
-			nlBefore := strings.LastIndexByte(text[pos:matchIdx], '\n')
-			var lineStart int
-			if nlBefore >= 0 {
-				lineStart = pos + nlBefore + 1
-				lineNum += strings.Count(text[pos:lineStart], "\n")
-			} else {
-				lineStart = pos
-			}
 			nlAfter := strings.IndexByte(text[matchIdx+len(needle):], '\n')
 			var lineEnd int
 			if nlAfter >= 0 {
@@ -1693,16 +1693,30 @@ func searchTerminalText(text, query string, useRegex, caseSensitive bool, limit 
 			}
 			total++
 			if len(matches) < limit {
+				nlBefore := strings.LastIndexByte(text[pos:matchIdx], '\n')
+				var lineStart int
+				if nlBefore >= 0 {
+					lineStart = pos + nlBefore + 1
+					lineNum += strings.Count(text[pos:lineStart], "\n")
+				} else {
+					lineStart = pos
+				}
+				trimEnd := lineEnd
+				for trimEnd > lineStart && (text[trimEnd-1] == '\r' || text[trimEnd-1] == ' ') {
+					trimEnd--
+				}
 				matches = append(matches, map[string]any{
 					"line": lineNum,
-					"text": strings.TrimRight(text[lineStart:lineEnd], "\r "),
+					"text": text[lineStart:trimEnd],
 				})
+				if nlAfter >= 0 {
+					lineNum++
+				}
 			}
 			if nlAfter < 0 {
 				break
 			}
 			pos = lineEnd + 1
-			lineNum++
 		}
 		return matches, total, nil
 	}
@@ -1791,18 +1805,22 @@ var asciiFreqRank = func() [256]uint8 {
 	return r
 }()
 
-// indexFoldASCII finds the first index of lowerNeedle (which must be non-empty lowercase ASCII)
-// in s using stdlib SIMD strings.IndexByte anchored on the rarest byte of lowerNeedle, with
-// single-case fast paths and inline second-byte verification without allocating.
-func indexFoldASCII(s, lowerNeedle string) int {
+type asciiFoldFinder struct {
+	lowerNeedle string
+	anchorIdx   int
+	checkIdx    int
+	lo, hi      byte
+	checkLo     byte
+	checkHi     byte
+	isLetter    bool
+	skipTwo     bool // true when checkIdx == anchorIdx+1 && checkLo == lo
+}
+
+func newASCIIFoldFinder(lowerNeedle string) asciiFoldFinder {
 	nLen := len(lowerNeedle)
 	if nLen == 0 {
-		return 0
+		return asciiFoldFinder{}
 	}
-	if nLen > len(s) {
-		return -1
-	}
-
 	// Pick rarest byte as SIMD anchor and second-rarest byte as inline pre-filter.
 	anchorIdx := 0
 	bestRank := asciiFreqRank[lowerNeedle[0]]
@@ -1831,16 +1849,49 @@ func indexFoldASCII(s, lowerNeedle string) int {
 	}
 
 	lo := lowerNeedle[anchorIdx]
+	hi := lo
+	isLetter := lo >= 'a' && lo <= 'z'
+	if isLetter {
+		hi = lo - ('a' - 'A')
+	}
 	checkLo := lowerNeedle[checkIdx]
 	checkHi := checkLo
 	if checkLo >= 'a' && checkLo <= 'z' {
 		checkHi = checkLo - ('a' - 'A')
 	}
 
+	return asciiFoldFinder{
+		lowerNeedle: lowerNeedle,
+		anchorIdx:   anchorIdx,
+		checkIdx:    checkIdx,
+		lo:          lo,
+		hi:          hi,
+		checkLo:     checkLo,
+		checkHi:     checkHi,
+		isLetter:    isLetter,
+		skipTwo:     nLen > 1 && checkIdx == anchorIdx+1 && checkLo == lo,
+	}
+}
+
+func (f *asciiFoldFinder) index(s string) int {
+	lowerNeedle := f.lowerNeedle
+	nLen := len(lowerNeedle)
+	if nLen == 0 {
+		return 0
+	}
+	if nLen > len(s) {
+		return -1
+	}
+
+	anchorIdx := f.anchorIdx
+	checkIdx := f.checkIdx
+	lo := f.lo
+	checkLo := f.checkLo
+	checkHi := f.checkHi
 	searchStart := anchorIdx
 	searchEnd := len(s) - nLen + 1 + anchorIdx
 
-	if lo < 'a' || lo > 'z' {
+	if !f.isLetter {
 		for i := searchStart; i < searchEnd; {
 			off := strings.IndexByte(s[i:searchEnd], lo)
 			if off < 0 {
@@ -1856,12 +1907,17 @@ func indexFoldASCII(s, lowerNeedle string) int {
 				(nLen == 2 && c2 < utf8.RuneSelf || equalFoldLowerASCIIAll(s[pos:pos+nLen], lowerNeedle)) {
 				return pos
 			}
-			i = hit + 1
+			if f.skipTwo && c2 < utf8.RuneSelf {
+				i = hit + 2
+			} else {
+				i = hit + 1
+			}
 		}
 		return -1
 	}
 
-	hi := lo - ('a' - 'A')
+	hi := f.hi
+	skipTwo := f.skipTwo
 	const chunkSize = 16 * 1024
 	for chunkStart := searchStart; chunkStart < searchEnd; chunkStart += chunkSize {
 		chunkEnd := min(chunkStart+chunkSize, searchEnd)
@@ -1871,31 +1927,40 @@ func indexFoldASCII(s, lowerNeedle string) int {
 		if loOff < 0 && hiOff < 0 {
 			continue
 		}
-		if hiOff < 0 {
-			for loOff >= 0 {
-				pos := chunkStart + loOff - anchorIdx
-				if nLen == 1 {
-					return pos
+		for loOff >= 0 || hiOff >= 0 {
+			if loOff >= 0 && (hiOff < 0 || loOff < hiOff) {
+				// Tight inner loop over lowercase hits while ahead of the next uppercase hit.
+				bound := hiOff
+				for loOff >= 0 && (bound < 0 || loOff < bound) {
+					pos := chunkStart + loOff - anchorIdx
+					if nLen == 1 {
+						return pos
+					}
+					c2 := s[pos+checkIdx]
+					if (c2 == checkLo || c2 == checkHi || c2 >= utf8.RuneSelf) &&
+						(nLen == 2 && c2 < utf8.RuneSelf || equalFoldLowerASCIIAll(s[pos:pos+nLen], lowerNeedle)) {
+						return pos
+					}
+					next := loOff + 1
+					if skipTwo && c2 < utf8.RuneSelf {
+						next = loOff + 2
+					}
+					if next >= len(chunk) {
+						loOff = -1
+						break
+					}
+					if rel := strings.IndexByte(chunk[next:], lo); rel >= 0 {
+						loOff = next + rel
+					} else {
+						loOff = -1
+					}
 				}
-				c2 := s[pos+checkIdx]
-				if (c2 == checkLo || c2 == checkHi || c2 >= utf8.RuneSelf) &&
-					(nLen == 2 && c2 < utf8.RuneSelf || equalFoldLowerASCIIAll(s[pos:pos+nLen], lowerNeedle)) {
-					return pos
-				}
-				next := loOff + 1
-				if next >= len(chunk) {
-					break
-				}
-				rel := strings.IndexByte(chunk[next:], lo)
-				if rel < 0 {
-					break
-				}
-				loOff = next + rel
+				continue
 			}
-			continue
-		}
-		if loOff < 0 {
-			for hiOff >= 0 {
+
+			// Tight inner loop over uppercase hits while ahead of the next lowercase hit.
+			bound := loOff
+			for hiOff >= 0 && (bound < 0 || hiOff < bound) {
 				pos := chunkStart + hiOff - anchorIdx
 				if nLen == 1 {
 					return pos
@@ -1906,54 +1971,15 @@ func indexFoldASCII(s, lowerNeedle string) int {
 					return pos
 				}
 				next := hiOff + 1
+				if skipTwo && c2 < utf8.RuneSelf {
+					next = hiOff + 2
+				}
 				if next >= len(chunk) {
+					hiOff = -1
 					break
 				}
-				rel := strings.IndexByte(chunk[next:], hi)
-				if rel < 0 {
-					break
-				}
-				hiOff = next + rel
-			}
-			continue
-		}
-
-		for loOff >= 0 || hiOff >= 0 {
-			var off int
-			var fromLo bool
-			if loOff >= 0 && (hiOff < 0 || loOff < hiOff) {
-				off = loOff
-				fromLo = true
-			} else {
-				off = hiOff
-			}
-			pos := chunkStart + off - anchorIdx
-			if nLen == 1 {
-				return pos
-			}
-			c2 := s[pos+checkIdx]
-			if (c2 == checkLo || c2 == checkHi || c2 >= utf8.RuneSelf) &&
-				(nLen == 2 && c2 < utf8.RuneSelf || equalFoldLowerASCIIAll(s[pos:pos+nLen], lowerNeedle)) {
-				return pos
-			}
-			next := off + 1
-			if fromLo {
-				if next < len(chunk) {
-					if rel := strings.IndexByte(chunk[next:], lo); rel >= 0 {
-						loOff = next + rel
-					} else {
-						loOff = -1
-					}
-				} else {
-					loOff = -1
-				}
-			} else {
-				if next < len(chunk) {
-					if rel := strings.IndexByte(chunk[next:], hi); rel >= 0 {
-						hiOff = next + rel
-					} else {
-						hiOff = -1
-					}
+				if rel := strings.IndexByte(chunk[next:], hi); rel >= 0 {
+					hiOff = next + rel
 				} else {
 					hiOff = -1
 				}
@@ -1961,6 +1987,14 @@ func indexFoldASCII(s, lowerNeedle string) int {
 		}
 	}
 	return -1
+}
+
+// indexFoldASCII finds the first index of lowerNeedle (which must be non-empty lowercase ASCII)
+// in s using stdlib SIMD strings.IndexByte anchored on the rarest byte of lowerNeedle, with
+// single-case fast paths and inline second-byte verification without allocating.
+func indexFoldASCII(s, lowerNeedle string) int {
+	f := newASCIIFoldFinder(lowerNeedle)
+	return f.index(s)
 }
 
 // equalFoldLowerASCIIAll reports whether cand (same length as lowerNeedle)
@@ -2048,6 +2082,42 @@ func encodeKeyFallback(name string) []byte {
 	} else if lastPlus := strings.LastIndexByte(raw, '+'); lastPlus >= 0 {
 		parseKeyModifiers(raw[:lastPlus], &ctrl, &alt, &shift)
 		key = raw[lastPlus+1:]
+	}
+
+	// Fast path for modified single ASCII character keys (e.g. "ctrl+c", "alt+x", "shift+a").
+	if len(key) == 1 && key[0] < utf8.RuneSelf {
+		b := key[0]
+		var singleByte byte
+		if ctrl {
+			lb := lowerASCIIByte(b)
+			switch {
+			case lb >= 'a' && lb <= 'z':
+				singleByte = (lb - 'a') + 1
+			case lb == '@' || lb == ' ':
+				singleByte = 0x00
+			case lb == '[':
+				singleByte = 0x1b
+			case lb == '\\':
+				singleByte = 0x1c
+			case lb == ']':
+				singleByte = 0x1d
+			case lb == '^' || lb == '6':
+				singleByte = 0x1e
+			case lb == '_' || lb == '/':
+				singleByte = 0x1f
+			default:
+				singleByte = b
+			}
+		} else {
+			if shift && b >= 'a' && b <= 'z' {
+				b -= 'a' - 'A'
+			}
+			singleByte = b
+		}
+		if alt {
+			return altASCIISeqs[singleByte]
+		}
+		return asciiSingleBytes[singleByte]
 	}
 
 	trimmedKey := strings.TrimSpace(key)
@@ -2160,36 +2230,6 @@ func encodeKeyFallback(name string) []byte {
 	case "f12":
 		return csiTildeSeqs[modIdx][24]
 	default:
-		if len(key) == 1 && key[0] < utf8.RuneSelf {
-			b := key[0]
-			if ctrl {
-				lb := lowerASCIIByte(b)
-				switch {
-				case lb >= 'a' && lb <= 'z':
-					singleByte, hasSingle = (lb-'a')+1, true
-				case lb == '@' || lb == ' ':
-					singleByte, hasSingle = 0x00, true
-				case lb == '[':
-					singleByte, hasSingle = 0x1b, true
-				case lb == '\\':
-					singleByte, hasSingle = 0x1c, true
-				case lb == ']':
-					singleByte, hasSingle = 0x1d, true
-				case lb == '^' || lb == '6':
-					singleByte, hasSingle = 0x1e, true
-				case lb == '_' || lb == '/':
-					singleByte, hasSingle = 0x1f, true
-				default:
-					singleByte, hasSingle = b, true
-				}
-			} else {
-				if shift && b >= 'a' && b <= 'z' {
-					b -= 'a' - 'A'
-				}
-				singleByte, hasSingle = b, true
-			}
-			break
-		}
 		r, sz := utf8.DecodeRuneInString(key)
 		if sz == 0 || sz != len(key) {
 			return nil
@@ -2222,13 +2262,26 @@ func parseKeyModifiers(prefix string, ctrl, alt, shift *bool) {
 		tok, after, hasPlus := strings.Cut(rest, "+")
 		tok = strings.TrimSpace(tok)
 		if len(tok) > 0 && len(tok) <= 8 {
-			switch {
-			case strings.EqualFold(tok, "ctrl") || strings.EqualFold(tok, "control") || strings.EqualFold(tok, "ctl"):
+			switch tok {
+			case "ctrl", "control", "ctl":
 				*ctrl = true
-			case strings.EqualFold(tok, "alt") || strings.EqualFold(tok, "opt") || strings.EqualFold(tok, "option") || strings.EqualFold(tok, "meta"):
+			case "alt", "opt", "option", "meta":
 				*alt = true
-			case strings.EqualFold(tok, "shift"):
+			case "shift":
 				*shift = true
+			default:
+				var buf [8]byte
+				for i := 0; i < len(tok); i++ {
+					buf[i] = lowerASCIIByte(tok[i])
+				}
+				switch string(buf[:len(tok)]) {
+				case "ctrl", "control", "ctl":
+					*ctrl = true
+				case "alt", "opt", "option", "meta":
+					*alt = true
+				case "shift":
+					*shift = true
+				}
 			}
 		}
 		if !hasPlus {

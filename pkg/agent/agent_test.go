@@ -439,3 +439,40 @@ func TestAppendStrippedBulkVsBytewiseParity(t *testing.T) {
 		t.Fatalf("state mismatch: bulk=(%d,%d) byte=(%d,%d)", dBulk.ansiState, dBulk.utf8Rem, dByte.ansiState, dByte.utf8Rem)
 	}
 }
+
+func TestFeedTitleCacheAndShellReclaimEdgeCases(t *testing.T) {
+	d := NewDetector(nil)
+	// Spinner rotation on the same title body must stay working with Claude.
+	for _, title := range []string{"⠋ Claude Code", "⠙ Claude Code", "⠹ Claude Code"} {
+		d.FeedTitle(title)
+		if info, ok := d.ActiveAgent(); !ok || info.Kind != KindClaude {
+			t.Fatalf("after %q: active=(%+v, %v), want claude", title, info, ok)
+		}
+		if st := d.Status(); st.State != protocol.ProgramStateWorking {
+			t.Fatalf("after %q: state=%q, want working", title, st.State)
+		}
+	}
+	// Steady '✳' marks completion.
+	d.FeedTitle("✳ Claude Code")
+	if st := d.Status(); st.State != protocol.ProgramStateDone {
+		t.Fatalf("steady star title state=%q, want done", st.State)
+	}
+	// Leading spinner before "zsh" is NOT a shell title, but plain "zsh" immediately after
+	// shares the same stripped body "zsh" and MUST reclaim back to idle.
+	d.FeedTitle("⠋ zsh")
+	if _, ok := d.ActiveAgent(); !ok {
+		t.Fatal("expected spinner-prefixed zsh title not to clear active agent")
+	}
+	d.FeedTitle("zsh")
+	if _, ok := d.ActiveAgent(); ok {
+		t.Fatal("expected plain shell title 'zsh' to clear active agent")
+	}
+	if st := d.Status(); st.State != protocol.ProgramStateIdle {
+		t.Fatalf("after shell reclaim: state=%q, want idle", st.State)
+	}
+	// Gemini star prefix with generic title body vs same body without star.
+	d.FeedTitle("✦ workspace")
+	if info, ok := d.ActiveAgent(); !ok || info.Kind != KindGemini {
+		t.Fatalf("gemini star title: active=(%+v, %v), want gemini", info, ok)
+	}
+}

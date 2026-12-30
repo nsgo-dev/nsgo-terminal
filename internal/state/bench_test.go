@@ -80,7 +80,9 @@ func refExtractQuickSelectItems(text string, limit int) []QuickSelectItem {
 
 func TestExtractQuickSelectItemsParity(t *testing.T) {
 	text := strings.Join([]string{
-		"plain log darwin/arm64 text/plain /arm64 ./ ../ //comment",
+		"plain log darwin/arm64 text/plain /arm64 ./ ../ //comment a/b/c",
+		"edge paths .../foo/bar a./foo a../foo ./ ../ ~ ~/ ~/a/b ~user/file.go ./~ /foo~bar",
+		"edge shas 12345a 123456a 12345678 abcdef1234567890abcdef1234567890abcdef12 abcdef1234567890abcdef1234567890abcdef123 abc1234g gabc1234",
 		"listening on 127.0.0.1:8080 and 10.0.0.1 (v1.2.3.4.5 not ip: 1.2.3.4abc)",
 		"open https://example.com/docs/guide?a=1#top, or http://localhost:3000/api!",
 		"edit ./pkg/server/terminal_block.go:42:10 and ~/notes.md and ../README.md",
@@ -88,8 +90,8 @@ func TestExtractQuickSelectItemsParity(t *testing.T) {
 		"another /var/log/app.log with 192.168.1.50:443 and 12345678",
 	}, "\n")
 
-	got := ExtractQuickSelectItems(text, 20)
-	want := refExtractQuickSelectItems(text, 20)
+	got := ExtractQuickSelectItems(text, 35)
+	want := refExtractQuickSelectItems(text, 35)
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("ExtractQuickSelectItems mismatch:\n got=%+v\nwant=%+v", got, want)
 	}

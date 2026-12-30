@@ -82,6 +82,7 @@ type Matcher struct {
 	mu          sync.Mutex
 	apple       bool
 	roots       map[string]*trieNode
+	defaultRoot *trieNode
 	modes       map[string]ModeConfig
 	blockedSets map[string]map[string]bool
 	actions     map[string]ActionSpec
@@ -138,6 +139,7 @@ func (m *Matcher) Update(snap *Snapshot) {
 
 func (m *Matcher) loadLocked(snap *Snapshot) {
 	m.roots = make(map[string]*trieNode)
+	m.defaultRoot = nil
 	m.modes = make(map[string]ModeConfig)
 	m.blockedSets = make(map[string]map[string]bool)
 	m.actions = make(map[string]ActionSpec)
@@ -190,6 +192,7 @@ func (m *Matcher) loadLocked(snap *Snapshot) {
 		bc := cloneBinding(b)
 		node.binding = &bc
 	}
+	m.defaultRoot = m.roots[""]
 }
 
 // IsModeAction reports whether action is one of the built-in client mode
@@ -368,6 +371,12 @@ func (m *Matcher) Feed(stroke string) MatchResult {
 	defer m.mu.Unlock()
 
 	curMode := m.activeModeLocked()
+	var activeRoot *trieNode
+	if curMode == "" {
+		activeRoot = m.defaultRoot
+	} else {
+		activeRoot = m.roots[curMode]
+	}
 
 	// Fast path: all trie keys are canonical, so a direct lookup hit avoids
 	// running NormalizeStrokeWith on already-canonical keystrokes.
@@ -375,8 +384,8 @@ func (m *Matcher) Feed(stroke string) MatchResult {
 		if child := m.pendingNode.children[stroke]; child != nil {
 			return m.resolveNodeLocked(child, stroke)
 		}
-	} else if root := m.roots[curMode]; root != nil {
-		if child := root.children[stroke]; child != nil {
+	} else if activeRoot != nil {
+		if child := activeRoot.children[stroke]; child != nil {
 			return m.resolveNodeLocked(child, stroke)
 		}
 		if curMode == "" && isAlreadyCanonicalSingleKey(stroke) {
@@ -410,11 +419,9 @@ func (m *Matcher) Feed(stroke string) MatchResult {
 	}
 
 	// Case 2: Look up first stroke in the active mode's trie (only needed when norm changed).
-	if norm != stroke {
-		if root := m.roots[curMode]; root != nil {
-			if child := root.children[norm]; child != nil {
-				return m.resolveNodeLocked(child, norm)
-			}
+	if norm != stroke && activeRoot != nil {
+		if child := activeRoot.children[norm]; child != nil {
+			return m.resolveNodeLocked(child, norm)
 		}
 	}
 
@@ -434,8 +441,8 @@ func (m *Matcher) Feed(stroke string) MatchResult {
 			}
 		}
 		// Non-exclusive mode falls through to default-mode bindings.
-		if defaultRoot := m.roots[""]; defaultRoot != nil {
-			if child := defaultRoot.children[norm]; child != nil {
+		if m.defaultRoot != nil {
+			if child := m.defaultRoot.children[norm]; child != nil {
 				return m.resolveNodeLocked(child, norm)
 			}
 		}

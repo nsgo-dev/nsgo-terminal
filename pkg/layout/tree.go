@@ -609,6 +609,18 @@ type focusCandidate struct {
 	overlapLen float64
 }
 
+type focusSearch struct {
+	fromID    string
+	src       Rect
+	srcRight  float64
+	srcBottom float64
+	srcCX     float64
+	srcCY     float64
+	dir       Direction
+	best      focusCandidate
+	hasBest   bool
+}
+
 // FocusDirection selects the geometric nearest neighbor from fromID in direction dir.
 // Candidates overlapping the perpendicular span of fromID are strictly preferred over non-overlapping ones.
 func (t *Tree) FocusDirection(fromID string, dir Direction) (string, bool) {
@@ -626,105 +638,153 @@ func (t *Tree) FocusDirection(fromID string, dir Direction) (string, bool) {
 		return "", false
 	}
 
-	srcCX := src.X + src.W/2
-	srcCY := src.Y + src.H/2
-
-	var best focusCandidate
-	hasBest := false
-	findBestFocus(t.Root, unit, fromID, src, srcCX, srcCY, dir, &best, &hasBest)
-	if !hasBest {
+	fs := focusSearch{
+		fromID:    fromID,
+		src:       src,
+		srcRight:  src.X + src.W,
+		srcBottom: src.Y + src.H,
+		srcCX:     src.X + src.W/2,
+		srcCY:     src.Y + src.H/2,
+		dir:       dir,
+	}
+	findBestFocus(t.Root, unit, &fs)
+	if !fs.hasBest {
 		return "", false
 	}
-	return best.id, true
+	return fs.best.id, true
 }
 
-func findBestFocus(n *Node, r Rect, fromID string, src Rect, srcCX, srcCY float64, dir Direction, best *focusCandidate, hasBest *bool) {
+func findBestFocus(n *Node, r Rect, fs *focusSearch) {
 	if n == nil {
 		return
 	}
+	src := fs.src
 	// Prune entire subtrees whose bounding box cannot contain any leaf in direction dir,
-	// or cannot improve upon an already-found overlapping candidate's primary gap.
-	switch dir {
+	// or cannot improve upon an already-found overlapping candidate's primary gap or perpendicular overlap.
+	switch fs.dir {
 	case DirLeft:
 		if r.X >= src.X+geomEps {
 			return
 		}
-		if *hasBest && best.overlaps && src.X-(r.X+r.W) > best.primaryGap+geomEps {
-			return
+		if fs.hasBest && fs.best.overlaps {
+			if src.X-(r.X+r.W) > fs.best.primaryGap+geomEps {
+				return
+			}
+			if r.Y+r.H <= src.Y+geomEps || r.Y >= fs.srcBottom-geomEps {
+				return
+			}
 		}
 	case DirRight:
-		if r.X+r.W <= src.X+src.W-geomEps {
+		if r.X+r.W <= fs.srcRight-geomEps {
 			return
 		}
-		if *hasBest && best.overlaps && r.X-(src.X+src.W) > best.primaryGap+geomEps {
-			return
+		if fs.hasBest && fs.best.overlaps {
+			if r.X-fs.srcRight > fs.best.primaryGap+geomEps {
+				return
+			}
+			if r.Y+r.H <= src.Y+geomEps || r.Y >= fs.srcBottom-geomEps {
+				return
+			}
 		}
 	case DirUp:
 		if r.Y >= src.Y+geomEps {
 			return
 		}
-		if *hasBest && best.overlaps && src.Y-(r.Y+r.H) > best.primaryGap+geomEps {
-			return
+		if fs.hasBest && fs.best.overlaps {
+			if src.Y-(r.Y+r.H) > fs.best.primaryGap+geomEps {
+				return
+			}
+			if r.X+r.W <= src.X+geomEps || r.X >= fs.srcRight-geomEps {
+				return
+			}
 		}
 	case DirDown:
-		if r.Y+r.H <= src.Y+src.H-geomEps {
+		if r.Y+r.H <= fs.srcBottom-geomEps {
 			return
 		}
-		if *hasBest && best.overlaps && r.Y-(src.Y+src.H) > best.primaryGap+geomEps {
-			return
+		if fs.hasBest && fs.best.overlaps {
+			if r.Y-fs.srcBottom > fs.best.primaryGap+geomEps {
+				return
+			}
+			if r.X+r.W <= src.X+geomEps || r.X >= fs.srcRight-geomEps {
+				return
+			}
 		}
 	}
 	if !n.IsLeaf() {
 		r1, r2 := splitRect(r, n.Axis, clampRatio(n.Ratio))
-		// Visit the closer half first so branch-and-bound prunes farther subtrees early.
-		if (dir == DirLeft && n.Axis == AxisHorizontal) || (dir == DirUp && n.Axis == AxisVertical) {
-			findBestFocus(n.Second, r2, fromID, src, srcCX, srcCY, dir, best, hasBest)
-			findBestFocus(n.First, r1, fromID, src, srcCX, srcCY, dir, best, hasBest)
+		// Visit the closer / center-aligned half first so branch-and-bound prunes farther subtrees early.
+		secondFirst := false
+		switch fs.dir {
+		case DirLeft:
+			if n.Axis == AxisHorizontal {
+				secondFirst = true
+			} else {
+				secondFirst = fs.srcCY >= r1.Y+r1.H
+			}
+		case DirRight:
+			if n.Axis == AxisVertical {
+				secondFirst = fs.srcCY >= r1.Y+r1.H
+			}
+		case DirUp:
+			if n.Axis == AxisVertical {
+				secondFirst = true
+			} else {
+				secondFirst = fs.srcCX >= r1.X+r1.W
+			}
+		case DirDown:
+			if n.Axis == AxisHorizontal {
+				secondFirst = fs.srcCX >= r1.X+r1.W
+			}
+		}
+		if secondFirst {
+			findBestFocus(n.Second, r2, fs)
+			findBestFocus(n.First, r1, fs)
 		} else {
-			findBestFocus(n.First, r1, fromID, src, srcCX, srcCY, dir, best, hasBest)
-			findBestFocus(n.Second, r2, fromID, src, srcCX, srcCY, dir, best, hasBest)
+			findBestFocus(n.First, r1, fs)
+			findBestFocus(n.Second, r2, fs)
 		}
 		return
 	}
 	id := n.BlockID
-	if id == fromID {
+	if id == fs.fromID {
 		return
 	}
 
 	var primaryGap, overlapLen, perpGap, centerDist float64
-	switch dir {
+	switch fs.dir {
 	case DirLeft:
 		if r.X+r.W > src.X+geomEps {
 			return
 		}
 		primaryGap = max(0, src.X-(r.X+r.W))
-		overlapLen = min(src.Y+src.H, r.Y+r.H) - max(src.Y, r.Y)
+		overlapLen = min(fs.srcBottom, r.Y+r.H) - max(src.Y, r.Y)
 		perpGap = max(0, -overlapLen)
-		centerDist = math.Abs((r.Y + r.H/2) - srcCY)
+		centerDist = math.Abs((r.Y + r.H/2) - fs.srcCY)
 	case DirRight:
-		if r.X < src.X+src.W-geomEps {
+		if r.X < fs.srcRight-geomEps {
 			return
 		}
-		primaryGap = max(0, r.X-(src.X+src.W))
-		overlapLen = min(src.Y+src.H, r.Y+r.H) - max(src.Y, r.Y)
+		primaryGap = max(0, r.X-fs.srcRight)
+		overlapLen = min(fs.srcBottom, r.Y+r.H) - max(src.Y, r.Y)
 		perpGap = max(0, -overlapLen)
-		centerDist = math.Abs((r.Y + r.H/2) - srcCY)
+		centerDist = math.Abs((r.Y + r.H/2) - fs.srcCY)
 	case DirUp:
 		if r.Y+r.H > src.Y+geomEps {
 			return
 		}
 		primaryGap = max(0, src.Y-(r.Y+r.H))
-		overlapLen = min(src.X+src.W, r.X+r.W) - max(src.X, r.X)
+		overlapLen = min(fs.srcRight, r.X+r.W) - max(src.X, r.X)
 		perpGap = max(0, -overlapLen)
-		centerDist = math.Abs((r.X + r.W/2) - srcCX)
+		centerDist = math.Abs((r.X + r.W/2) - fs.srcCX)
 	case DirDown:
-		if r.Y < src.Y+src.H-geomEps {
+		if r.Y < fs.srcBottom-geomEps {
 			return
 		}
-		primaryGap = max(0, r.Y-(src.Y+src.H))
-		overlapLen = min(src.X+src.W, r.X+r.W) - max(src.X, r.X)
+		primaryGap = max(0, r.Y-fs.srcBottom)
+		overlapLen = min(fs.srcRight, r.X+r.W) - max(src.X, r.X)
 		perpGap = max(0, -overlapLen)
-		centerDist = math.Abs((r.X + r.W/2) - srcCX)
+		centerDist = math.Abs((r.X + r.W/2) - fs.srcCX)
 	}
 
 	c := focusCandidate{
@@ -737,9 +797,9 @@ func findBestFocus(n *Node, r Rect, fromID string, src Rect, srcCX, srcCY float6
 		overlapLen: overlapLen,
 	}
 
-	if !*hasBest || isBetterFocusCandidate(&c, best) {
-		*best = c
-		*hasBest = true
+	if !fs.hasBest || isBetterFocusCandidate(&c, &fs.best) {
+		fs.best = c
+		fs.hasBest = true
 	}
 }
 

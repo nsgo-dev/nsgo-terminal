@@ -118,10 +118,14 @@ func HandleCopyModeKey(cm *state.CopyModeState, key string) (string, bool, bool)
 		if byteOff >= len(line) && cm.Row+1 < len(cm.Lines) {
 			cm.Row++
 			cm.Col = 0
+			clamp()
+		} else if byteOff < len(line) {
+			// byteOff < len(line) guarantees at least one rune remains, so col is within [0, lineLen-1].
+			cm.Col = col
 		} else {
 			cm.Col = col
+			clamp()
 		}
-		clamp()
 		return "", false, true
 	case "b":
 		line := cm.Lines[cm.Row]
@@ -162,8 +166,8 @@ func HandleCopyModeKey(cm *state.CopyModeState, key string) (string, bool, bool)
 			sz = psz
 			i--
 		}
+		// i is within [0, curCol-1] and curCol <= lineLen, so cm.Col is guaranteed in bounds.
 		cm.Col = max(i, 0)
-		clamp()
 		return "", false, true
 	case "v":
 		if cm.Mode == "visual" {
@@ -232,7 +236,21 @@ func extractSelection(cm *state.CopyModeState) string {
 }
 
 func runeCountFast(s string) int {
-	return utf8.RuneCountInString(s)
+	n := len(s)
+	i := 0
+	for i+4 <= n {
+		if (s[i] | s[i+1] | s[i+2] | s[i+3]) >= utf8.RuneSelf {
+			return i + utf8.RuneCountInString(s[i:])
+		}
+		i += 4
+	}
+	for i < n {
+		if s[i] >= utf8.RuneSelf {
+			return i + utf8.RuneCountInString(s[i:])
+		}
+		i++
+	}
+	return n
 }
 
 func isASCIISpace(b byte) bool {
@@ -280,7 +298,16 @@ func runeIndexToByteOffset(s string, target int) (byteOff int, runeIdx int) {
 	if target <= 0 {
 		return 0, 0
 	}
-	for i := 0; i < len(s); {
+	n := len(s)
+	i := 0
+	for runeIdx+4 <= target && i+4 <= n {
+		if (s[i] | s[i+1] | s[i+2] | s[i+3]) >= utf8.RuneSelf {
+			break
+		}
+		i += 4
+		runeIdx += 4
+	}
+	for i < n {
 		if runeIdx == target {
 			return i, runeIdx
 		}
@@ -292,7 +319,7 @@ func runeIndexToByteOffset(s string, target int) (byteOff int, runeIdx int) {
 		}
 		runeIdx++
 	}
-	return len(s), runeIdx
+	return n, runeIdx
 }
 
 func sliceRunesRangeInclusive(s string, c0, c1 int) string {

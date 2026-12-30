@@ -840,7 +840,7 @@ func (v View) renderSessionsTab(cx *core.Scope) core.Node {
 				isActiveWin := isActiveSess && sess.ActiveWindowID == w.WindowID
 				paneCount := 0
 				if w.Layout != nil && w.Layout.Tiled != nil && w.Layout.Tiled.Tree != nil {
-					paneCount = len(w.Layout.Tiled.Tree.BlockOrder())
+					paneCount = w.Layout.Tiled.Tree.BlockCount()
 				}
 
 				rowStyle := core.Style{

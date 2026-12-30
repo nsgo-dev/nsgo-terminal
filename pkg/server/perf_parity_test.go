@@ -150,6 +150,9 @@ func TestEncodeKeyFallbackParity(t *testing.T) {
 		{"alt+f12", []byte("\x1b[24;3~")},
 		{"ctrl++", []byte("+")},
 		{"shift+a", []byte("A")},
+		{"CTRL+SHIFT+UP", []byte("\x1b[1;6A")},
+		{"Alt+X", []byte{0x1b, 'X'}},
+		{"Shift+Tab", []byte("\x1b[Z")},
 		{"中", []byte("中")},
 		{"unknown-long-key", nil},
 	}
@@ -195,37 +198,39 @@ func TestDecodeParamsMapParity(t *testing.T) {
 func TestSearchTerminalTextMultiMatchParity(t *testing.T) {
 	text := makeBenchScrollback(600, true)
 	for _, caseSens := range []bool{false, true} {
-		for _, q := range []string{"error", "ERROR", "worker/pool.go:88", "nonexistent", "line\nbreak"} {
-			got, gotTotal, err := searchTerminalText(text, q, false, caseSens, 50)
-			if err != nil {
-				t.Fatalf("search(%q, cs=%v): %v", q, caseSens, err)
-			}
-			// Reference line-by-line scan.
-			lines := strings.Split(text, "\n")
-			var want []map[string]any
-			wantTotal := 0
-			for idx, ln := range lines {
-				var ok bool
-				if caseSens {
-					ok = strings.Contains(ln, q)
-				} else {
-					ok = strings.Contains(strings.ToLower(ln), strings.ToLower(q))
+		for _, limit := range []int{1, 50} {
+			for _, q := range []string{"error", "ERROR", "worker/pool.go:88", "nonexistent", "line\nbreak"} {
+				got, gotTotal, err := searchTerminalText(text, q, false, caseSens, limit)
+				if err != nil {
+					t.Fatalf("search(%q, cs=%v, limit=%d): %v", q, caseSens, limit, err)
 				}
-				if ok {
-					wantTotal++
-					if len(want) < 50 {
-						want = append(want, map[string]any{
-							"line": idx + 1,
-							"text": strings.TrimRight(ln, "\r "),
-						})
+				// Reference line-by-line scan.
+				lines := strings.Split(text, "\n")
+				var want []map[string]any
+				wantTotal := 0
+				for idx, ln := range lines {
+					var ok bool
+					if caseSens {
+						ok = strings.Contains(ln, q)
+					} else {
+						ok = strings.Contains(strings.ToLower(ln), strings.ToLower(q))
+					}
+					if ok {
+						wantTotal++
+						if len(want) < limit {
+							want = append(want, map[string]any{
+								"line": idx + 1,
+								"text": strings.TrimRight(ln, "\r "),
+							})
+						}
 					}
 				}
-			}
-			if want == nil {
-				want = []map[string]any{}
-			}
-			if gotTotal != wantTotal || !reflect.DeepEqual(got, want) {
-				t.Fatalf("search(%q, cs=%v): got (%d, %v), want (%d, %v)", q, caseSens, gotTotal, got, wantTotal, want)
+				if want == nil {
+					want = []map[string]any{}
+				}
+				if gotTotal != wantTotal || !reflect.DeepEqual(got, want) {
+					t.Fatalf("search(%q, cs=%v, limit=%d): got (%d, %v), want (%d, %v)", q, caseSens, limit, gotTotal, got, wantTotal, want)
+				}
 			}
 		}
 	}
@@ -247,6 +252,10 @@ func TestIndexFoldASCIIEdgeCases(t *testing.T) {
 		{"123:ERROR", ":error", 3},
 		{"xxAByy", "ab", 2},
 		{"xxError", "error", 2},
+		{"rXrRR", "rr", 2},
+		{"rXxRR", "rr", 3},
+		{"aabbcc", "bb", 2},
+		{"xRrr", "rrr", 1},
 		{longHay, "target_hit", 5000},
 		{longHay, "missing_token", -1},
 		{hugeLower, "error", 20000},

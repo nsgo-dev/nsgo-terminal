@@ -118,17 +118,21 @@ func ExtractQuickSelectItems(text string, limit int) []QuickSelectItem {
 			lineEnd = lineStart - 1
 			if len(line) >= 3 {
 				hasSlash := chunkHasSlash && strings.IndexByte(line, '/') >= 0
-				hasURL := chunkHasURL && hasSlash && strings.Contains(line, "://")
-				if hasURL {
-					scanURLs(line, add)
+				hasURL := false
+				if chunkHasURL && hasSlash {
+					if urlOff := strings.Index(line, "://"); urlOff >= 0 {
+						hasURL = true
+						scanURLsFrom(line, urlOff, add)
+					}
 				}
-				if chunkHasDash && len(line) >= 36 && strings.IndexByte(line[8:len(line)-27], '-') >= 0 {
+				if chunkHasDash && len(line) >= 36 {
 					scanUUIDs(line, add)
 				}
-				if hasSlash || (chunkHasTilde && strings.IndexByte(line, '~') >= 0) {
-					scanPaths(line, hasURL, add)
+				hasTilde := chunkHasTilde && strings.IndexByte(line, '~') >= 0
+				if hasSlash || hasTilde {
+					scanPaths(line, hasURL, hasTilde, add)
 				}
-				if chunkHasDot && len(line) >= 7 && strings.IndexByte(line[1:len(line)-5], '.') >= 0 {
+				if chunkHasDot && len(line) >= 7 {
 					scanIPv4s(line, add)
 				}
 				if len(line) >= 7 && len(out) < limit {
@@ -148,37 +152,42 @@ func ExtractQuickSelectItems(text string, limit int) []QuickSelectItem {
 	return out
 }
 
-// scanURLs matches `https?://[^\s"'<>)\]]+` without regexp overhead.
-func scanURLs(line string, add func(kind, tok string)) {
-	for off := 0; off < len(line); {
-		idx := strings.Index(line[off:], "://")
-		if idx < 0 {
-			return
-		}
-		schemeEnd := off + idx
+// scanURLsFrom matches `https?://[^\s"'<>)\]]+` starting at the first known "://" offset.
+func scanURLsFrom(line string, firstIdx int, add func(kind, tok string)) {
+	schemeEnd := firstIdx
+	for {
 		start := -1
 		if schemeEnd >= 5 && line[schemeEnd-5:schemeEnd] == "https" {
 			start = schemeEnd - 5
 		} else if schemeEnd >= 4 && line[schemeEnd-4:schemeEnd] == "http" {
 			start = schemeEnd - 4
 		}
+		var off int
 		if start < 0 {
 			off = schemeEnd + 3
-			continue
-		}
-		stop := schemeEnd + 3
-		for stop < len(line) {
-			b := line[stop]
-			if b == ' ' || b == '\t' || b == '\n' || b == '\f' || b == '\r' ||
-				b == '"' || b == '\'' || b == '<' || b == '>' || b == ')' || b == ']' {
-				break
+		} else {
+			stop := schemeEnd + 3
+			for stop < len(line) {
+				b := line[stop]
+				if b == ' ' || b == '\t' || b == '\n' || b == '\f' || b == '\r' ||
+					b == '"' || b == '\'' || b == '<' || b == '>' || b == ')' || b == ']' {
+					break
+				}
+				stop++
 			}
-			stop++
+			if stop > schemeEnd+3 {
+				add("url", line[start:stop])
+			}
+			off = stop
 		}
-		if stop > schemeEnd+3 {
-			add("url", line[start:stop])
+		if off >= len(line) {
+			return
 		}
-		off = stop
+		idx := strings.Index(line[off:], "://")
+		if idx < 0 {
+			return
+		}
+		schemeEnd = off + idx
 	}
 }
 
@@ -218,28 +227,49 @@ func isHexRun(s string) bool {
 	return true
 }
 
-// scanPaths matches `(?:~|/|\./|\.\./)[A-Za-z0-9._/@+\-]+(?::\d+(?::\d+)?)?` with URL/word filtering.
-func scanPaths(line string, hasURL bool, add func(kind, tok string)) {
+// scanPaths matches `(?:~|/|\./|\.\./)[A-Za-z0-9._/@+\-]+(?::\d+(?::\d+)?)?` using SIMD
+// IndexByte jumps to '/' and '~' while preserving exact leftmost-first regex semantics.
+func scanPaths(line string, hasURL, hasTilde bool, add func(kind, tok string)) {
 	n := len(line)
 	for i := 0; i < n; {
-		b := line[i]
-		prefixLen := 0
-		if b == '~' || b == '/' {
-			prefixLen = 1
-		} else if b == '.' {
-			if i+1 < n && line[i+1] == '/' {
-				prefixLen = 2
-			} else if i+2 < n && line[i+1] == '.' && line[i+2] == '/' {
-				prefixLen = 3
+		hit := -1
+		isTilde := false
+		if !hasTilde {
+			off := strings.IndexByte(line[i:], '/')
+			if off < 0 {
+				return
+			}
+			hit = i + off
+		} else {
+			slashOff := strings.IndexByte(line[i:], '/')
+			tildeOff := strings.IndexByte(line[i:], '~')
+			switch {
+			case slashOff < 0 && tildeOff < 0:
+				return
+			case slashOff < 0:
+				hit = i + tildeOff
+				isTilde = true
+			case tildeOff < 0:
+				hit = i + slashOff
+			case tildeOff < slashOff:
+				hit = i + tildeOff
+				isTilde = true
+			default:
+				hit = i + slashOff
 			}
 		}
-		if prefixLen == 0 {
-			i++
-			continue
+
+		start := hit
+		if !isTilde {
+			if hit-2 >= i && line[hit-1] == '.' && line[hit-2] == '.' {
+				start = hit - 2
+			} else if hit-1 >= i && line[hit-1] == '.' {
+				start = hit - 1
+			}
 		}
-		j := i + prefixLen
+		j := hit + 1
 		if j >= n || qsTable[line[j]]&qsPathBody == 0 {
-			i++
+			i = hit + 1
 			continue
 		}
 		for j < n && qsTable[line[j]]&qsPathBody != 0 {
@@ -260,7 +290,7 @@ func scanPaths(line string, hasURL bool, add func(kind, tok string)) {
 				j = k
 			}
 		}
-		start, stop := i, j
+		stop := j
 		i = stop
 
 		if start > 0 && qsTable[line[start-1]]&qsWord != 0 {
@@ -386,7 +416,7 @@ func scanSHAs(line string, add func(kind, tok string)) {
 		// line[p] is a lowercase hex char: find full enclosing word bounds [wStart, wEnd).
 		// By invariant, i is at 0 or immediately after a non-word byte, so wStart >= i.
 		wStart := p
-		allHex := true
+		nonHex := false
 		hasAlpha := cls&qsHexAlpha != 0
 		for wStart > i {
 			c := qsTable[line[wStart-1]]
@@ -394,11 +424,26 @@ func scanSHAs(line string, add func(kind, tok string)) {
 				break
 			}
 			if c&qsHexLower == 0 {
-				allHex = false
-			} else if c&qsHexAlpha != 0 {
+				nonHex = true
+				break
+			}
+			if c&qsHexAlpha != 0 {
 				hasAlpha = true
 			}
 			wStart--
+		}
+		if nonHex {
+			wEnd := p + 1
+			for wEnd < n && qsTable[line[wEnd]]&qsWord != 0 {
+				wEnd++
+			}
+			i = wEnd + 1
+			continue
+		}
+		// Short word ending at p (length <= 6) cannot be a SHA; jump past it immediately.
+		if wStart > i && (p+1 >= n || qsTable[line[p+1]]&qsWord == 0) {
+			i = p + 2
+			continue
 		}
 		wEnd := p + 1
 		for wEnd < n {
@@ -407,15 +452,23 @@ func scanSHAs(line string, add func(kind, tok string)) {
 				break
 			}
 			if c&qsHexLower == 0 {
-				allHex = false
-			} else if c&qsHexAlpha != 0 {
+				nonHex = true
+				wEnd++
+				for wEnd < n && qsTable[line[wEnd]]&qsWord != 0 {
+					wEnd++
+				}
+				break
+			}
+			if c&qsHexAlpha != 0 {
 				hasAlpha = true
 			}
 			wEnd++
 		}
-		length := wEnd - wStart
-		if allHex && hasAlpha && length >= 7 && length <= 40 {
-			add("sha", line[wStart:wEnd])
+		if !nonHex && hasAlpha {
+			length := wEnd - wStart
+			if length >= 7 && length <= 40 {
+				add("sha", line[wStart:wEnd])
+			}
 		}
 		i = wEnd + 1
 	}
