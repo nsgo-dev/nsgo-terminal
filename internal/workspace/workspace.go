@@ -831,16 +831,12 @@ func (v View) Render(cx *core.Scope) core.Node {
 											store.StatusRev.Get()
 											n := 0
 											if w := store.ActiveWindow(); w != nil && w.Layout != nil {
-												for _, l := range w.Layout.AllLayers() {
-													if l.Tree == nil {
-														continue
+												w.Layout.ForEachBlock(func(bid string) bool {
+													if b := store.Blocks[bid]; b != nil && !b.ReadOnly {
+														n++
 													}
-													for _, bid := range l.Tree.BlockOrder() {
-														if b := store.Blocks[bid]; b != nil && !b.ReadOnly {
-															n++
-														}
-													}
-												}
+													return true
+												})
 											}
 											return fmt.Sprintf("%s · %d", store.Strings().BroadcastActive, n)
 										},
@@ -1015,9 +1011,7 @@ func rectNearlyEqual(a, b layout.Rect) bool {
 func renderFloatingLayer(cx *core.Scope, store *state.Store, fl *layout.Layer, focusedID string, wsSize *core.Signal[core.Size]) core.Node {
 	var blockID string
 	if fl.Tree != nil {
-		if order := fl.Tree.BlockOrder(); len(order) > 0 {
-			blockID = order[0]
-		}
+		blockID = fl.Tree.FirstBlockID()
 	}
 	if blockID == "" {
 		return core.Group{}

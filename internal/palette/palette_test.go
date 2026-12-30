@@ -38,7 +38,11 @@ func refFuzzyScore(query, title, subtitle, group string) (int, bool) {
 }
 
 func TestFuzzyScoreParity(t *testing.T) {
-	queries := []string{"", "  ", "sr", "Split Right", "split", "tok", "dark theme", "main", "xyz123", "中", "café", "b/s", "tab main", "rose", "frappe", "tok th"}
+	queries := []string{
+		"", "  ", "s", "sr", "Split Right", "split", "tok", "dark theme", "main",
+		"xyz123", "中", "café", "b/s", "tab main", "rose", "frappe", "tok th",
+		"ia", "ai", "k", "github dark default", "a b c d e f g h",
+	}
 	cands := []struct{ title, sub, group string }{
 		{"Split Right", "", "Actions"},
 		{"Show Status Bar", "", "Actions"},
@@ -49,6 +53,10 @@ func TestFuzzyScoreParity(t *testing.T) {
 		{"Catppuccin Frappé", "", "Themes theme"},
 		{"server", "main* · /Users/dev/weft · working", "Panes"},
 		{"中文终端", "Café / build/src", "Panes"},
+		{"İa", "", "xİ"},
+		{"aİ", "K", "Themes theme"},
+		{"foo", "", "Café"},
+		{"A B C D E F G H", "", "Actions"},
 	}
 	for _, q := range queries {
 		for _, c := range cands {
@@ -58,7 +66,23 @@ func TestFuzzyScoreParity(t *testing.T) {
 				t.Fatalf("FuzzyScore(%q, %q, %q, %q) = (%d, %v), want (%d, %v)",
 					q, c.title, c.sub, c.group, gotSc, gotOK, wantSc, wantOK)
 			}
+			if c.sub == "" {
+				ql := strings.ToLower(strings.TrimSpace(q))
+				gSc, gOK := scoreField(ql, c.group)
+				wgSc, wgOK := fuzzyScoreLowerWithGroup(ql, isASCIIString(ql), c.title, c.group, gSc, gOK, isASCIIString(c.group))
+				if wgSc != wantSc || wgOK != wantOK {
+					t.Fatalf("fuzzyScoreLowerWithGroup(%q, %q, %q) = (%d, %v), want (%d, %v)",
+						q, c.title, c.group, wgSc, wgOK, wantSc, wantOK)
+				}
+			}
 		}
+	}
+
+	if got := formatShortcut("shift+mod+d"); got != "⇧⌘D" {
+		t.Fatalf("formatShortcut(shift+mod+d) = %q, want ⇧⌘D", got)
+	}
+	if got := formatShortcut("ctrl+a b"); got != "⌃A B" {
+		t.Fatalf("formatShortcut(ctrl+a b) = %q, want ⌃A B", got)
 	}
 }
 

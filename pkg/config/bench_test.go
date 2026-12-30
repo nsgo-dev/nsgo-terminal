@@ -22,6 +22,13 @@ func TestNormalizeStrokeEdgeCasesAndPassKeysCache(t *testing.T) {
 		{"shift+ctrl+a", "ctrl+shift+a"},
 		{"ctrl+esc", "ctrl+escape"},
 		{"ctrl+|", `ctrl+shift+\`},
+		{"|", `shift+\`},
+		{"!", "shift+1"},
+		{"?", "shift+/"},
+		{"CTRL+ALT+LEFT", "ctrl+alt+left"},
+		{"OPT+SHIFT+RETURN", "alt+shift+enter"},
+		{"cmd+pgup", "cmd+pageup"},
+		{"cmd+lbracket", "cmd+["},
 		{"mod+t", "cmd+t"},
 	}
 	for _, tc := range cases {

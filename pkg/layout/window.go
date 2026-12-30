@@ -299,6 +299,60 @@ func (w *WindowLayout) AllLayers() []*Layer {
 	return layers
 }
 
+// ForEachBlock calls fn for every block ID across tiled and floating layers in ZIndex order
+// without allocating. Iteration stops early if fn returns false.
+func (w *WindowLayout) ForEachBlock(fn func(blockID string) bool) {
+	if w == nil || fn == nil {
+		return
+	}
+	if w.Tiled != nil && w.Tiled.Tree != nil && w.Tiled.Tree.Root != nil {
+		if !forEachLeaf(w.Tiled.Tree.Root, fn) {
+			return
+		}
+	}
+	for _, l := range w.Floating {
+		if l.Tree != nil && l.Tree.Root != nil {
+			if !forEachLeaf(l.Tree.Root, fn) {
+				return
+			}
+		}
+	}
+}
+
+func buildLayerView(
+	l *Layer,
+	unit Rect,
+	nodeArena []protocol.LayoutNodeView,
+	nodeIdx *int,
+	lookup func(blockID string) (protocol.BlockView, bool),
+	blockArena *[]protocol.BlockView,
+) protocol.LayerView {
+	var layoutView *protocol.LayoutNodeView
+	var blocks []protocol.BlockView
+	if l.Tree != nil && l.Tree.Root != nil {
+		if lookup != nil {
+			bStart := len(*blockArena)
+			layoutView = toNodeViewAndBlocksArena(l.Tree.Root, unit, nodeArena, nodeIdx, lookup, blockArena)
+			if len(*blockArena) > bStart {
+				blocks = (*blockArena)[bStart:len(*blockArena):len(*blockArena)]
+			} else {
+				blocks = []protocol.BlockView{}
+			}
+		} else {
+			layoutView = toNodeViewArena(l.Tree.Root, unit, nodeArena, nodeIdx)
+		}
+	}
+	return protocol.LayerView{
+		LayerID:   l.LayerID,
+		Kind:      l.Kind,
+		Bounds:    l.Bounds,
+		Minimized: l.Minimized,
+		ZIndex:    l.ZIndex,
+		Layout:    layoutView,
+		Blocks:    blocks,
+	}
+}
+
 // ToLayerViews builds protocol.LayerView snapshots for all layers in ZIndex order.
 func (w *WindowLayout) ToLayerViews(lookup func(blockID string) (protocol.BlockView, bool)) []protocol.LayerView {
 	n := len(w.Floating)
@@ -332,37 +386,11 @@ func (w *WindowLayout) ToLayerViews(lookup func(blockID string) (protocol.BlockV
 	nodeIdx := 0
 	unit := Rect{X: 0, Y: 0, W: 1, H: 1}
 
-	appendLayer := func(l *Layer) {
-		var layoutView *protocol.LayoutNodeView
-		var blocks []protocol.BlockView
-		if l.Tree != nil && l.Tree.Root != nil {
-			if lookup != nil {
-				bStart := len(blockArena)
-				layoutView = toNodeViewAndBlocksArena(l.Tree.Root, unit, nodeArena, &nodeIdx, lookup, &blockArena)
-				if len(blockArena) > bStart {
-					blocks = blockArena[bStart:len(blockArena):len(blockArena)]
-				} else {
-					blocks = []protocol.BlockView{}
-				}
-			} else {
-				layoutView = toNodeViewArena(l.Tree.Root, unit, nodeArena, &nodeIdx)
-			}
-		}
-		views = append(views, protocol.LayerView{
-			LayerID:   l.LayerID,
-			Kind:      l.Kind,
-			Bounds:    l.Bounds,
-			Minimized: l.Minimized,
-			ZIndex:    l.ZIndex,
-			Layout:    layoutView,
-			Blocks:    blocks,
-		})
-	}
 	if w.Tiled != nil {
-		appendLayer(w.Tiled)
+		views = append(views, buildLayerView(w.Tiled, unit, nodeArena, &nodeIdx, lookup, &blockArena))
 	}
 	for _, l := range w.Floating {
-		appendLayer(l)
+		views = append(views, buildLayerView(l, unit, nodeArena, &nodeIdx, lookup, &blockArena))
 	}
 	return views
 }

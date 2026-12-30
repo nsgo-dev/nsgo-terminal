@@ -202,7 +202,9 @@ func ReadMessage(r *bufio.Reader) (*Message, error) {
 				line = append(line, part...)
 			}
 		}
-		line = bytes.TrimSpace(line)
+		if len(line) > 0 && (line[0] <= ' ' || line[len(line)-1] <= ' ' || line[0] >= 0x80 || line[len(line)-1] >= 0x80) {
+			line = bytes.TrimSpace(line)
+		}
 		if len(line) == 0 {
 			continue
 		}

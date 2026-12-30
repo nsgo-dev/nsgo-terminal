@@ -299,3 +299,64 @@ func TestBulkVsBytewiseCSIOscBurstParity(t *testing.T) {
 		t.Fatalf("progress mismatch: bulk=%d byte=%d", len(bulkProgs), len(byteProgs))
 	}
 }
+
+func TestInlineGroundOSCFastPathParity(t *testing.T) {
+	stream := []byte(
+		"\x1b]8;;https://example.com/very/long/hyperlink/path\x07link\x1b]8;;\x07" +
+			"\x1b]133;A\x07\x1b]10;rgb:ffff/ffff/ffff\x1b\\" +
+			"\x1b]12345;five-digit-unknown\x07" +
+			"\x1b]no-semicolon-at-all\x07" +
+			"\x1b]0;first-title\x07" +
+			"\x1b]7;file://host/tmp/my%20dir\x1b\\" +
+			"\x1b]0;aborted-can\x18\x1b]2;after-can\x07" +
+			"\x1b]0;aborted-sub\x1a\x1b]2;after-sub\x1b\\" +
+			"\x1b]7577;cmd=go test ./...;dir=/tmp/repo;env.FOO=bar;chosen=true;trusted=1\x07" +
+			"\x1b]7502;foo=1;pid=4321\x1b\\" +
+			"\x1b]0;" + strings.Repeat("z", MaxBufferSize+16) + "\x07" +
+			"\x1b]2;final-title\x1b\\",
+	)
+
+	type snapshot struct {
+		titles  []string
+		dirs    []string
+		pids    []int
+		resumes []protocol.ResumeRecord
+	}
+	run := func(chunkSize int) snapshot {
+		var s snapshot
+		p := newTestParser(Callbacks{
+			OnTitle:    func(v string) { s.titles = append(s.titles, v) },
+			OnDir:      func(v string) { s.dirs = append(s.dirs, v) },
+			OnShellPID: func(v int) { s.pids = append(s.pids, v) },
+			OnResume:   func(r protocol.ResumeRecord) { s.resumes = append(s.resumes, r) },
+		})
+		if chunkSize <= 0 {
+			p.Feed(stream)
+		} else {
+			for i := 0; i < len(stream); i += chunkSize {
+				p.Feed(stream[i:min(i+chunkSize, len(stream))])
+			}
+		}
+		return s
+	}
+
+	bulk := run(0)
+	for _, cs := range []int{1, 2, 3, 7, 19} {
+		got := run(cs)
+		if !reflect.DeepEqual(got, bulk) {
+			t.Fatalf("chunkSize=%d mismatch:\n got=%+v\nbulk=%+v", cs, got, bulk)
+		}
+	}
+	if len(bulk.titles) != 4 || bulk.titles[0] != "first-title" || bulk.titles[3] != "final-title" {
+		t.Fatalf("unexpected titles: %v", bulk.titles)
+	}
+	if !reflect.DeepEqual(bulk.dirs, []string{"/tmp/my dir"}) {
+		t.Fatalf("unexpected dirs: %v", bulk.dirs)
+	}
+	if !reflect.DeepEqual(bulk.pids, []int{4321}) {
+		t.Fatalf("unexpected pids: %v", bulk.pids)
+	}
+	if len(bulk.resumes) != 1 || !reflect.DeepEqual(bulk.resumes[0].Command, []string{"go", "test", "./..."}) || bulk.resumes[0].Dir != "/tmp/repo" || bulk.resumes[0].Env["FOO"] != "bar" {
+		t.Fatalf("unexpected resumes: %+v", bulk.resumes)
+	}
+}

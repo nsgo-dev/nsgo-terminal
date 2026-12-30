@@ -58,62 +58,67 @@ func (k KeySpec) Equal(other KeySpec) bool {
 	return true
 }
 
-// keyAliases maps common key aliases to their canonical lower-case key names.
-var keyAliases = map[string]string{
-	"esc":          "escape",
-	"escape":       "escape",
-	"return":       "enter",
-	"ret":          "enter",
-	"cr":           "enter",
-	"enter":        "enter",
-	"bs":           "backspace",
-	"backspace":    "backspace",
-	"del":          "delete",
-	"delete":       "delete",
-	"spc":          "space",
-	"space":        "space",
-	"tab":          "tab",
-	"up":           "up",
-	"arrowup":      "up",
-	"down":         "down",
-	"arrowdown":    "down",
-	"left":         "left",
-	"arrowleft":    "left",
-	"right":        "right",
-	"arrowright":   "right",
-	"home":         "home",
-	"end":          "end",
-	"pgup":         "pageup",
-	"pageup":       "pageup",
-	"page_up":      "pageup",
-	"page-up":      "pageup",
-	"pgdn":         "pagedown",
-	"pgdown":       "pagedown",
-	"pagedown":     "pagedown",
-	"page_down":    "pagedown",
-	"page-down":    "pagedown",
-	"ins":          "insert",
-	"insert":       "insert",
-	"plus":         "+",
-	"minus":        "-",
-	"dash":         "-",
-	"equal":        "=",
-	"equals":       "=",
-	"comma":        ",",
-	"period":       ".",
-	"dot":          ".",
-	"slash":        "/",
-	"backslash":    "\\",
-	"semicolon":    ";",
-	"quote":        "'",
-	"apostrophe":   "'",
-	"backquote":    "`",
-	"grave":        "`",
-	"backtick":     "`",
-	"lbracket":     "[",
-	"bracketleft":  "[",
-	"rbracket":     "]",
-	"bracketright": "]",
+// canonicalKeyAlias maps lower-case key names and aliases to their canonical
+// key name and reports whether the result is a known valid non-modifier key.
+func canonicalKeyAlias(s string) (string, bool) {
+	switch s {
+	case "esc", "escape":
+		return "escape", true
+	case "return", "ret", "cr", "enter":
+		return "enter", true
+	case "bs", "backspace":
+		return "backspace", true
+	case "del", "delete":
+		return "delete", true
+	case "spc", "space":
+		return "space", true
+	case "tab":
+		return "tab", true
+	case "up", "arrowup":
+		return "up", true
+	case "down", "arrowdown":
+		return "down", true
+	case "left", "arrowleft":
+		return "left", true
+	case "right", "arrowright":
+		return "right", true
+	case "home":
+		return "home", true
+	case "end":
+		return "end", true
+	case "pgup", "pageup", "page_up", "page-up":
+		return "pageup", true
+	case "pgdn", "pgdown", "pagedown", "page_down", "page-down":
+		return "pagedown", true
+	case "ins", "insert":
+		return "insert", true
+	case "plus":
+		return "+", true
+	case "minus", "dash":
+		return "-", true
+	case "equal", "equals":
+		return "=", true
+	case "comma":
+		return ",", true
+	case "period", "dot":
+		return ".", true
+	case "slash":
+		return "/", true
+	case "backslash":
+		return "\\", true
+	case "semicolon":
+		return ";", true
+	case "quote", "apostrophe":
+		return "'", true
+	case "backquote", "grave", "backtick":
+		return "`", true
+	case "lbracket", "bracketleft":
+		return "[", true
+	case "rbracket", "bracketright":
+		return "]", true
+	default:
+		return "", false
+	}
 }
 
 // shiftedSymbolTable maps shifted US-layout ASCII punctuation characters to their
@@ -145,6 +150,16 @@ var singleASCIIKeyStrings = func() [128]string {
 	var t [128]string
 	for i := 0; i < 128; i++ {
 		t[i] = string(byte(i))
+	}
+	return t
+}()
+
+var shiftedStrokeStrings = func() [128]string {
+	var t [128]string
+	for i, base := range shiftedSymbolTable {
+		if base != 0 {
+			t[i] = "shift+" + string(base)
+		}
 	}
 	return t
 }()
@@ -261,10 +276,26 @@ func normalizeModifierBit(tok string, apple bool) (uint8, bool) {
 		}
 		return modBitCtrl, true
 	}
-	if !needsLower(s) {
+	if len(s) == 0 || len(s) > 7 {
 		return 0, false
 	}
-	switch strings.ToLower(s) {
+	var low [8]byte
+	hasUpper := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= utf8.RuneSelf {
+			return 0, false
+		}
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+			hasUpper = true
+		}
+		low[i] = c
+	}
+	if !hasUpper {
+		return 0, false
+	}
+	switch string(low[:len(s)]) {
 	case "ctrl", "control", "ctl":
 		return modBitCtrl, true
 	case "alt", "opt", "option":
@@ -296,14 +327,15 @@ func needsLower(s string) bool {
 // "mod+t", "esc", "|") into canonical modifier order ("ctrl", "alt", "shift",
 // "cmd") plus canonical key name.
 func NormalizeStrokeWith(raw string, apple bool) (string, error) {
-	// Ultra-fast path for single canonical lowercase alphanumeric keys ("a".."z", "0".."9").
+	// Ultra-fast path for single canonical lowercase alphanumeric keys ("a".."z", "0".."9")
+	// and shifted US punctuation symbols ("|", "!", etc.).
 	if len(raw) == 1 {
 		b := raw[0]
 		if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') {
 			return raw, nil
 		}
-		if b < 128 && shiftedSymbolTable[b] != 0 {
-			return "shift+" + singleASCIIKeyStrings[shiftedSymbolTable[b]], nil
+		if b < 128 && shiftedStrokeStrings[b] != "" {
+			return shiftedStrokeStrings[b], nil
 		}
 	}
 
@@ -406,16 +438,19 @@ func NormalizeStrokeWith(raw string, apple bool) (string, error) {
 			keyToken = strings.ToLower(keyToken)
 			canonical = false
 		}
-		if alias, ok := keyAliases[keyToken]; ok && alias != keyToken {
-			keyToken = alias
-			canonical = false
-		}
-		// Reject bare modifier names used as the key itself.
-		if _, isMod := normalizeModifierBit(keyToken, apple); isMod {
-			return "", fmt.Errorf("modifier %q cannot be used without a key in stroke %q", keyToken, raw)
-		}
-		if !isValidCanonicalKey(keyToken) {
-			return "", fmt.Errorf("invalid key %q in stroke %q", keyToken, raw)
+		if alias, ok := canonicalKeyAlias(keyToken); ok {
+			if alias != keyToken {
+				keyToken = alias
+				canonical = false
+			}
+		} else {
+			// Reject bare modifier names used as the key itself.
+			if _, isMod := normalizeModifierBit(keyToken, apple); isMod {
+				return "", fmt.Errorf("modifier %q cannot be used without a key in stroke %q", keyToken, raw)
+			}
+			if !isValidCanonicalKey(keyToken) {
+				return "", fmt.Errorf("invalid key %q in stroke %q", keyToken, raw)
+			}
 		}
 	}
 

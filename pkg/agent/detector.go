@@ -36,10 +36,10 @@ const (
 
 var (
 	// Derived strictly from charmbracelet/x/ansi/parser.Table in init().
-	csiFastTable   [256]uint8
-	oscStopTable   [256]uint8 // 0 = put/continue in OscStringState, 1 = stop/transition
-	utf8TrailTable [256]uint8
-	groundNonPrint [256]uint8 // 0 = printable ASCII (0x20..0x7e), 1 = control/UTF-8
+	csiFastTable    [256]uint8
+	oscStopTable    [256]uint8 // 0 = put/continue in OscStringState, 1 = stop/transition
+	utf8TrailTable  [256]uint8
+	groundNonPrint  [256]uint8 // 0 = printable ASCII (0x20..0x7e), 1 = control/UTF-8
 	lowerASCIITable [256]byte
 )
 
@@ -94,6 +94,12 @@ type Detector struct {
 	utf8Rem   uint8
 	recentBuf []byte
 	lowerBuf  []byte
+
+	// Cached title body after stripping leading spinner runes so spinner frames avoid rescanning.
+	lastTitleRest  string
+	lastTitleStar  bool
+	lastTitleInfo  Info
+	lastTitleKnown bool
 }
 
 // NewDetector creates a Detector that invokes onChange whenever the derived
@@ -303,7 +309,23 @@ func (d *Detector) FeedTitle(title string) {
 		d.mu.Unlock()
 		return
 	}
-	info, ok, sawLeadingSpinner := identifyFromTitle(title)
+	trimmed := strings.TrimSpace(title)
+	var info Info
+	var ok, sawLeadingSpinner bool
+	if trimmed != "" {
+		var rest string
+		var hasStar bool
+		rest, sawLeadingSpinner, hasStar = stripTitlePrefix(trimmed)
+		if rest != "" && rest == d.lastTitleRest && hasStar == d.lastTitleStar {
+			info, ok = d.lastTitleInfo, d.lastTitleKnown
+		} else {
+			info, ok = identifyFromTitleRest(rest, hasStar)
+			d.lastTitleRest = rest
+			d.lastTitleStar = hasStar
+			d.lastTitleInfo = info
+			d.lastTitleKnown = ok
+		}
+	}
 	if ok {
 		d.activeAgent = info
 		d.hasAgent = true

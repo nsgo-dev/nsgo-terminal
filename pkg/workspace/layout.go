@@ -93,23 +93,56 @@ func (w *Workspace) Layout() Layout {
 	return layoutOf(w.store)
 }
 
+func countLayoutTree(n *layout.Node) (nodes, leaves int) {
+	if n == nil {
+		return 0, 0
+	}
+	if n.IsLeaf() {
+		return 1, 1
+	}
+	n1, l1 := countLayoutTree(n.First)
+	n2, l2 := countLayoutTree(n.Second)
+	return 1 + n1 + n2, l1 + l2
+}
+
 func layoutOf(s *state.Store) Layout {
 	tabCap := 0
+	totalNodes := 0
+	totalLeaves := 0
 	for _, sess := range s.Sessions {
 		tabCap += len(sess.Windows)
+		for _, win := range sess.Windows {
+			cn, cl := countLayoutTree(win.Layout.Tiled.Tree.Root)
+			totalNodes += cn
+			totalLeaves += cl
+			for _, layer := range win.Layout.Floating {
+				fn, fl := countLayoutTree(layer.Tree.Root)
+				totalNodes += fn
+				totalLeaves += fl
+			}
+		}
 	}
 	out := Layout{Tabs: make([]TabLayout, 0, tabCap)}
 	if sess := s.ActiveSession(); sess != nil {
 		out.Active = sess.ActiveWindowID
 	}
+	var nodeArena []Node
+	if totalNodes > 0 {
+		nodeArena = make([]Node, totalNodes)
+	}
+	var paneArena []PaneLayout
+	if totalLeaves > 0 {
+		paneArena = make([]PaneLayout, totalLeaves)
+	}
+	nodeIdx, paneIdx := 0, 0
 	for _, sess := range s.Sessions {
 		for _, win := range sess.Windows {
 			tab := TabLayout{ID: win.WindowID, Title: win.Label, Group: sess.Label, Focused: win.Layout.FocusedBlockID, Zoomed: win.Layout.ZoomedBlockID}
-			tab.Root = nodeOf(s, win.Layout.Tiled.Tree.Root)
+			tab.Root = nodeOfArena(s, win.Layout.Tiled.Tree.Root, nodeArena, &nodeIdx, paneArena, &paneIdx)
 			if len(win.Layout.Floating) > 0 {
 				tab.Floating = make([]Floating, 0, len(win.Layout.Floating))
 				for _, layer := range win.Layout.Floating {
-					if root := nodeOf(s, layer.Tree.Root); root != nil {
+					if root := nodeOfArena(s, layer.Tree.Root, nodeArena, &nodeIdx, paneArena, &paneIdx); root != nil {
 						tab.Floating = append(tab.Floating, Floating{Root: root, Bounds: layer.Bounds, Minimized: layer.Minimized})
 					}
 				}
@@ -122,27 +155,37 @@ func layoutOf(s *state.Store) Layout {
 	return out
 }
 
-// nodeOf leaves out the built-in viewers of pkg/app, for whose content a Layout has no place.
-func nodeOf(s *state.Store, n *layout.Node) *Node {
+// nodeOfArena leaves out the built-in viewers of pkg/app, for whose content a Layout has no place.
+func nodeOfArena(s *state.Store, n *layout.Node, nodeArena []Node, nodeIdx *int, paneArena []PaneLayout, paneIdx *int) *Node {
 	if n == nil {
 		return nil
 	}
 	if !n.IsLeaf() {
-		first, second := nodeOf(s, n.First), nodeOf(s, n.Second)
+		first := nodeOfArena(s, n.First, nodeArena, nodeIdx, paneArena, paneIdx)
+		second := nodeOfArena(s, n.Second, nodeArena, nodeIdx, paneArena, paneIdx)
 		if first == nil {
 			return second
 		}
 		if second == nil {
 			return first
 		}
-		return &Node{Vertical: n.Axis == layout.AxisVertical, Ratio: n.Ratio, First: first, Second: second}
+		node := &nodeArena[*nodeIdx]
+		*nodeIdx++
+		*node = Node{Vertical: n.Axis == layout.AxisVertical, Ratio: n.Ratio, First: first, Second: second}
+		return node
 	}
 	blk := s.Blocks[n.BlockID]
 	if blk != nil && blk.Flavor != "" && !strings.HasPrefix(blk.Flavor, state.HostFlavorPrefix) {
 		return nil
 	}
 	p := paneOf(blk)
-	return &Node{Pane: &PaneLayout{ID: n.BlockID, SessionID: p.SessionID, Kind: p.Kind, Title: p.Title, Named: blk != nil && blk.Named, Dir: p.Dir}}
+	pane := &paneArena[*paneIdx]
+	*paneIdx++
+	*pane = PaneLayout{ID: n.BlockID, SessionID: p.SessionID, Kind: p.Kind, Title: p.Title, Named: blk != nil && blk.Named, Dir: p.Dir}
+	node := &nodeArena[*nodeIdx]
+	*nodeIdx++
+	node.Pane = pane
+	return node
 }
 
 // equal ignores the titles and directories that programs change all the time and OnChange reports.
@@ -177,6 +220,9 @@ func nodeEqual(a, b *Node) bool {
 	}
 	if a == nil || b == nil {
 		return false
+	}
+	if a.First == nil && a.Second == nil && b.First == nil && b.Second == nil {
+		return a.Vertical == b.Vertical && a.Ratio == b.Ratio && paneLayoutEqual(a.Pane, b.Pane)
 	}
 	if a.Vertical != b.Vertical || a.Ratio != b.Ratio {
 		return false

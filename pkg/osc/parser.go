@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	ansiparser "github.com/charmbracelet/x/ansi/parser"
 	"github.com/google/shlex"
@@ -27,9 +28,25 @@ const (
 	csiFastEnd   uint8 = 2
 )
 
+type oscKind uint8
+
+const (
+	oscNone oscKind = iota
+	oscTitle
+	oscDir
+	osc9
+	osc26
+	osc52
+	osc99
+	osc777
+	osc7501
+	osc7502
+	osc7577
+)
+
 var (
 	// Derived strictly from charmbracelet/x/ansi/parser.Table in init().
-	oscPutTable  [256]bool
+	oscStopTable [256]uint8 // 0 = put/continue in OscStringState, 1 = stop/transition
 	csiFastTable [256]uint8
 
 	// Pre-allocated immutable normalized progress values for integer 0..100%.
@@ -44,16 +61,16 @@ var (
 )
 
 type oscSpan struct {
-	raw  []byte
-	semi int
+	body []byte
+	kind oscKind
 }
 
 func init() {
 	for b := 0; b < 256; b++ {
 		bb := byte(b)
 		nextOsc, actOsc := ansiparser.Table.Transition(ansiparser.OscStringState, bb)
-		if (nextOsc == ansiparser.OscStringState && actOsc == ansiparser.PutAction) || bb == 0x9c {
-			oscPutTable[b] = true
+		if !((nextOsc == ansiparser.OscStringState && actOsc == ansiparser.PutAction) || bb == 0x9c) {
+			oscStopTable[b] = 1
 		}
 
 		nextEntry, actEntry := ansiparser.Table.Transition(ansiparser.CsiEntryState, bb)
@@ -161,6 +178,7 @@ func (p *Parser) Feed(data []byte) {
 	utf8Rem := p.utf8Rem
 	pendingST := p.pendingST
 	cb := p.cb
+	wantMask := wantMaskFromCallbacks(&cb)
 	i := 0
 	n := len(data)
 	for i < n {
@@ -187,9 +205,74 @@ func (p *Parser) Feed(data []byte) {
 							continue
 						}
 					} else if next == ']' {
+						// Inline zero-copy fast path for complete in-chunk OSC sequences.
+						start := i + 2
+						j := start
+						for j+4 <= n {
+							if oscStopTable[data[j]]|oscStopTable[data[j+1]]|oscStopTable[data[j+2]]|oscStopTable[data[j+3]] != 0 {
+								break
+							}
+							j += 4
+						}
+						for j < n && oscStopTable[data[j]] == 0 {
+							j++
+						}
+						if j < n {
+							term := data[j]
+							if term == 0x07 {
+								if wantMask != 0 && j > start && j-start <= MaxBufferSize {
+									if kind, semi, ok := matchOSCCode(data[start:j], wantMask); ok {
+										sp := oscSpan{body: data[start+semi+1 : j], kind: kind}
+										if nStack < len(stackSpans) {
+											stackSpans[nStack] = sp
+											nStack++
+										} else {
+											if pooledSpans == nil {
+												pooledSpans = oscSpanPool.Get().(*[]oscSpan)
+												overflow = (*pooledSpans)[:0]
+											}
+											overflow = append(overflow, sp)
+										}
+									}
+								}
+								i = j + 1
+								continue
+							}
+							if term == 0x1b && j+1 < n && data[j+1] == '\\' {
+								if wantMask != 0 && j > start && j-start <= MaxBufferSize {
+									if kind, semi, ok := matchOSCCode(data[start:j], wantMask); ok {
+										sp := oscSpan{body: data[start+semi+1 : j], kind: kind}
+										if nStack < len(stackSpans) {
+											stackSpans[nStack] = sp
+											nStack++
+										} else {
+											if pooledSpans == nil {
+												pooledSpans = oscSpanPool.Get().(*[]oscSpan)
+												overflow = (*pooledSpans)[:0]
+											}
+											overflow = append(overflow, sp)
+										}
+									}
+								}
+								i = j + 2
+								continue
+							}
+							if term == 0x18 || term == 0x1a {
+								i = j + 1
+								continue
+							}
+						}
+						// Partial OSC across chunk boundary or non-BEL/ST control byte.
 						p.buf = p.buf[:0]
 						p.overflow = false
-						i += 2
+						if j > start {
+							if j-start <= MaxBufferSize {
+								p.buf = append(p.buf, data[start:j]...)
+							} else {
+								p.overflow = true
+							}
+						}
+						i = j
 						state = ansiparser.OscStringState
 						break
 					}
@@ -216,7 +299,7 @@ func (p *Parser) Feed(data []byte) {
 			if pendingST {
 				pendingST = false
 				if b == '\\' {
-					if sp, ok := p.takeOSCBytesLocked(&cb); ok {
+					if sp, ok := p.takeOSCBytesLocked(wantMask); ok {
 						if nStack < len(stackSpans) {
 							stackSpans[nStack] = sp
 							nStack++
@@ -246,7 +329,13 @@ func (p *Parser) Feed(data []byte) {
 
 		case ansiparser.OscStringState:
 			start := i
-			for i < n && oscPutTable[data[i]] {
+			for i+4 <= n {
+				if oscStopTable[data[i]]|oscStopTable[data[i+1]]|oscStopTable[data[i+2]]|oscStopTable[data[i+3]] != 0 {
+					break
+				}
+				i += 4
+			}
+			for i < n && oscStopTable[data[i]] == 0 {
 				i++
 			}
 			seg := data[start:i]
@@ -255,9 +344,9 @@ func (p *Parser) Feed(data []byte) {
 			if len(p.buf) == 0 && !p.overflow && i < n {
 				term := data[i]
 				if term == 0x07 {
-					if len(seg) > 0 && len(seg) <= MaxBufferSize {
-						if semi, ok := wantOSCPayload(seg, &cb); ok {
-							sp := oscSpan{raw: seg, semi: semi}
+					if wantMask != 0 && len(seg) > 0 && len(seg) <= MaxBufferSize {
+						if kind, semi, ok := matchOSCCode(seg, wantMask); ok {
+							sp := oscSpan{body: seg[semi+1:], kind: kind}
 							if nStack < len(stackSpans) {
 								stackSpans[nStack] = sp
 								nStack++
@@ -275,9 +364,9 @@ func (p *Parser) Feed(data []byte) {
 					continue
 				}
 				if term == 0x1b && i+1 < n && data[i+1] == '\\' {
-					if len(seg) > 0 && len(seg) <= MaxBufferSize {
-						if semi, ok := wantOSCPayload(seg, &cb); ok {
-							sp := oscSpan{raw: seg, semi: semi}
+					if wantMask != 0 && len(seg) > 0 && len(seg) <= MaxBufferSize {
+						if kind, semi, ok := matchOSCCode(seg, wantMask); ok {
+							sp := oscSpan{body: seg[semi+1:], kind: kind}
 							if nStack < len(stackSpans) {
 								stackSpans[nStack] = sp
 								nStack++
@@ -318,7 +407,7 @@ func (p *Parser) Feed(data []byte) {
 			nextState, action := ansiparser.Table.Transition(ansiparser.OscStringState, b)
 			switch {
 			case b == 0x07 && action == ansiparser.DispatchAction:
-				if sp, ok := p.takeOSCBytesLocked(&cb); ok {
+				if sp, ok := p.takeOSCBytesLocked(wantMask); ok {
 					if nStack < len(stackSpans) {
 						stackSpans[nStack] = sp
 						nStack++
@@ -365,11 +454,11 @@ func (p *Parser) Feed(data []byte) {
 	p.mu.Unlock()
 
 	for j := 0; j < nStack; j++ {
-		p.dispatchBytes(stackSpans[j].raw, stackSpans[j].semi)
+		p.dispatchBytes(stackSpans[j].kind, stackSpans[j].body)
 	}
 	if pooledSpans != nil {
 		for _, sp := range overflow {
-			p.dispatchBytes(sp.raw, sp.semi)
+			p.dispatchBytes(sp.kind, sp.body)
 		}
 		clear(overflow)
 		if cap(overflow) <= 4096 {
@@ -379,33 +468,108 @@ func (p *Parser) Feed(data []byte) {
 	}
 }
 
-func wantOSCPayload(raw []byte, cb *Callbacks) (int, bool) {
-	semi := bytes.IndexByte(raw, ';')
+func wantMaskFromCallbacks(cb *Callbacks) uint16 {
+	var mask uint16
+	if cb.OnTitle != nil {
+		mask |= 1 << oscTitle
+	}
+	if cb.OnDir != nil {
+		mask |= 1 << oscDir
+	}
+	if cb.OnProgress != nil || cb.OnStatus != nil || cb.OnNotification != nil {
+		mask |= 1 << osc9
+	}
+	if cb.OnAgentProtocol != nil {
+		mask |= 1 << osc26
+	}
+	if cb.OnClipboard != nil {
+		mask |= 1 << osc52
+	}
+	if cb.OnNotification != nil {
+		mask |= (1 << osc99) | (1 << osc777)
+	}
+	if cb.OnStatus != nil {
+		mask |= 1 << osc7501
+	}
+	if cb.OnShellPID != nil {
+		mask |= 1 << osc7502
+	}
+	if cb.OnResume != nil {
+		mask |= 1 << osc7577
+	}
+	return mask
+}
+
+func matchOSCCode(raw []byte, wantMask uint16) (oscKind, int, bool) {
+	if wantMask == 0 || len(raw) < 2 {
+		return oscNone, -1, false
+	}
+	// Every handled OSC code is 1..4 ASCII digits followed by ';'.
+	limit := min(len(raw), 5)
+	semi := -1
+	for k := 0; k < limit; k++ {
+		if raw[k] == ';' {
+			semi = k
+			break
+		}
+	}
 	if semi <= 0 {
-		return -1, false
+		return oscNone, -1, false
 	}
-	switch string(raw[:semi]) {
-	case "0", "2":
-		return semi, cb.OnTitle != nil
-	case "7":
-		return semi, cb.OnDir != nil
-	case "9":
-		return semi, cb.OnProgress != nil || cb.OnStatus != nil || cb.OnNotification != nil
-	case "26":
-		return semi, cb.OnAgentProtocol != nil
-	case "52":
-		return semi, cb.OnClipboard != nil
-	case "99", "777":
-		return semi, cb.OnNotification != nil
-	case "7501":
-		return semi, cb.OnStatus != nil
-	case "7502":
-		return semi, cb.OnShellPID != nil
-	case "7577":
-		return semi, cb.OnResume != nil
+	var kind oscKind
+	switch semi {
+	case 1:
+		switch raw[0] {
+		case '0', '2':
+			kind = oscTitle
+		case '7':
+			kind = oscDir
+		case '9':
+			kind = osc9
+		default:
+			return oscNone, -1, false
+		}
+	case 2:
+		c0, c1 := raw[0], raw[1]
+		switch {
+		case c0 == '2' && c1 == '6':
+			kind = osc26
+		case c0 == '5' && c1 == '2':
+			kind = osc52
+		case c0 == '9' && c1 == '9':
+			kind = osc99
+		default:
+			return oscNone, -1, false
+		}
+	case 3:
+		if raw[0] == '7' && raw[1] == '7' && raw[2] == '7' {
+			kind = osc777
+		} else {
+			return oscNone, -1, false
+		}
+	case 4:
+		if raw[0] == '7' && raw[1] == '5' {
+			c2, c3 := raw[2], raw[3]
+			switch {
+			case c2 == '0' && c3 == '1':
+				kind = osc7501
+			case c2 == '0' && c3 == '2':
+				kind = osc7502
+			case c2 == '7' && c3 == '7':
+				kind = osc7577
+			default:
+				return oscNone, -1, false
+			}
+		} else {
+			return oscNone, -1, false
+		}
 	default:
-		return -1, false
+		return oscNone, -1, false
 	}
+	if wantMask&(1<<kind) == 0 {
+		return oscNone, -1, false
+	}
+	return kind, semi, true
 }
 
 func (p *Parser) now() time.Time {
@@ -415,7 +579,7 @@ func (p *Parser) now() time.Time {
 	return time.Now().UTC()
 }
 
-func (p *Parser) takeOSCBytesLocked(cb *Callbacks) (oscSpan, bool) {
+func (p *Parser) takeOSCBytesLocked(wantMask uint16) (oscSpan, bool) {
 	if p.overflow {
 		p.overflow = false
 		p.buf = p.buf[:0]
@@ -424,41 +588,36 @@ func (p *Parser) takeOSCBytesLocked(cb *Callbacks) (oscSpan, bool) {
 	if len(p.buf) == 0 {
 		return oscSpan{}, false
 	}
-	semi, ok := wantOSCPayload(p.buf, cb)
+	kind, semi, ok := matchOSCCode(p.buf, wantMask)
 	if !ok {
 		p.buf = p.buf[:0]
 		return oscSpan{}, false
 	}
-	payload := append([]byte(nil), p.buf...)
+	body := append([]byte(nil), p.buf[semi+1:]...)
 	p.buf = p.buf[:0]
-	return oscSpan{raw: payload, semi: semi}, true
+	return oscSpan{body: body, kind: kind}, true
 }
 
-func (p *Parser) dispatchBytes(payload []byte, semi int) {
-	if semi < 0 || semi >= len(payload) {
-		return
-	}
-	code := payload[:semi]
-	body := payload[semi+1:]
-	switch string(code) {
-	case "0", "2":
+func (p *Parser) dispatchBytes(kind oscKind, body []byte) {
+	switch kind {
+	case oscTitle:
 		if p.cb.OnTitle != nil {
 			p.cb.OnTitle(string(body))
 		}
-	case "7":
+	case oscDir:
 		if p.cb.OnDir != nil {
 			if dir := parseOSC7DirBytes(body); dir != "" {
 				p.cb.OnDir(dir)
 			}
 		}
-	case "9":
+	case osc9:
 		p.handleOSC9Bytes(body)
-	case "26":
+	case osc26:
 		p.handleOSC26Bytes(body)
-	case "52":
+	case osc52:
 		if p.cb.OnClipboard != nil {
 			if semi2 := bytes.IndexByte(body, ';'); semi2 >= 0 {
-				b64 := bytes.TrimSpace(body[semi2+1:])
+				b64 := trimSpaceBytesFast(body[semi2+1:])
 				if len(b64) > 0 && !(len(b64) == 1 && b64[0] == '?') {
 					dst := make([]byte, base64.StdEncoding.DecodedLen(len(b64)))
 					if n, err := base64.StdEncoding.Decode(dst, b64); err == nil {
@@ -467,17 +626,45 @@ func (p *Parser) dispatchBytes(payload []byte, semi int) {
 				}
 			}
 		}
-	case "99":
+	case osc99:
 		p.handleOSC99(string(body))
-	case "777":
+	case osc777:
 		p.handleOSC777(string(body))
-	case "7501":
+	case osc7501:
 		p.handleOSC7501Bytes(body)
-	case "7502":
+	case osc7502:
 		p.handleOSC7502Bytes(body)
-	case "7577":
+	case osc7577:
 		p.handleOSC7577(string(body))
 	}
+}
+
+func trimSpaceBytesFast(b []byte) []byte {
+	start := 0
+	end := len(b)
+	for start < end {
+		c := b[start]
+		if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f' {
+			start++
+			continue
+		}
+		if c >= utf8.RuneSelf {
+			return bytes.TrimSpace(b[start:end])
+		}
+		break
+	}
+	for end > start {
+		c := b[end-1]
+		if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f' {
+			end--
+			continue
+		}
+		if c >= utf8.RuneSelf {
+			return bytes.TrimSpace(b[start:end])
+		}
+		break
+	}
+	return b[start:end]
 }
 
 // handleOSC7502Bytes parses Weft shell metadata reports such as "pid=12345" without allocating.
@@ -494,14 +681,14 @@ func (p *Parser) handleOSC7502Bytes(body []byte) {
 		} else {
 			part = rest
 		}
-		part = bytes.TrimSpace(part)
+		part = trimSpaceBytesFast(part)
 		if eq := bytes.IndexByte(part, '='); eq >= 0 {
-			k := bytes.TrimSpace(part[:eq])
+			k := trimSpaceBytesFast(part[:eq])
 			if len(k) == 3 &&
 				(k[0] == 'p' || k[0] == 'P') &&
 				(k[1] == 'i' || k[1] == 'I') &&
 				(k[2] == 'd' || k[2] == 'D') {
-				if pid, ok := parsePositiveIntBytes(bytes.TrimSpace(part[eq+1:])); ok {
+				if pid, ok := parsePositiveIntBytes(trimSpaceBytesFast(part[eq+1:])); ok {
 					p.cb.OnShellPID(pid)
 				}
 			}
@@ -539,7 +726,7 @@ func hasFileSchemePrefixBytes(b []byte) bool {
 
 // parseOSC7DirBytes extracts a local filesystem path from an OSC 7 URI (e.g. file://host/path%20name).
 func parseOSC7DirBytes(body []byte) string {
-	body = bytes.TrimSpace(body)
+	body = trimSpaceBytesFast(body)
 	if len(body) == 0 {
 		return ""
 	}
@@ -624,7 +811,7 @@ func parseOSC9ProgressBytes(body []byte, now time.Time) (protocol.ProgramStatus,
 	} else {
 		stateBytes = rest
 	}
-	stateNum, ok := parseNonNegIntBytes(bytes.TrimSpace(stateBytes))
+	stateNum, ok := parseNonNegIntBytes(trimSpaceBytesFast(stateBytes))
 	if !ok || stateNum < 0 || stateNum > 4 {
 		return protocol.ProgramStatus{}, false
 	}
@@ -634,7 +821,7 @@ func parseOSC9ProgressBytes(body []byte, now time.Time) (protocol.ProgramStatus,
 		if semi2 := bytes.IndexByte(progRest, ';'); semi2 >= 0 {
 			progRest = progRest[:semi2]
 		}
-		progRest = bytes.TrimSpace(progRest)
+		progRest = trimSpaceBytesFast(progRest)
 		if len(progRest) > 0 {
 			if n, ok := parseNonNegIntBytes(progRest); ok {
 				if n > 100 {
@@ -733,7 +920,7 @@ func hasUpperASCII(s string) bool {
 }
 
 func normalizeProgramStateBytes(raw []byte) (string, bool) {
-	s := bytes.TrimSpace(raw)
+	s := trimSpaceBytesFast(raw)
 	switch string(s) {
 	case "idle", "clear", "none":
 		return protocol.ProgramStateIdle, true
@@ -778,13 +965,13 @@ func normalizeProgramStateBytes(raw []byte) (string, bool) {
 }
 
 func parseProgressValueBytes(raw []byte) (*float64, bool) {
-	s := bytes.TrimSpace(raw)
+	s := trimSpaceBytesFast(raw)
 	if len(s) == 0 {
 		return nil, false
 	}
 	isPct := s[len(s)-1] == '%'
 	if isPct {
-		s = bytes.TrimSpace(s[:len(s)-1])
+		s = trimSpaceBytesFast(s[:len(s)-1])
 	}
 	if len(s) == 0 {
 		return nil, false
@@ -875,13 +1062,13 @@ func parseStatusKVBytes(s []byte, sep byte) (statusKVSpans, bool) {
 		} else {
 			part = rest
 		}
-		part = bytes.TrimSpace(part)
+		part = trimSpaceBytesFast(part)
 		if len(part) > 0 {
 			eq := bytes.IndexByte(part, '=')
 			if eq < 0 {
 				return statusKVSpans{}, false
 			}
-			k := bytes.TrimSpace(part[:eq])
+			k := trimSpaceBytesFast(part[:eq])
 			v := part[eq+1:]
 			var kBuf [16]byte
 			var kKey string
@@ -903,21 +1090,21 @@ func parseStatusKVBytes(s []byte, sep byte) (statusKVSpans, bool) {
 					matched++
 				}
 			case "app":
-				out.app = bytes.TrimSpace(v)
+				out.app = trimSpaceBytesFast(v)
 				matched++
 			case "kind":
 				if len(out.message) == 0 {
-					out.message = bytes.TrimSpace(v)
+					out.message = trimSpaceBytesFast(v)
 				}
 				matched++
 			case "id":
-				out.id = bytes.TrimSpace(v)
+				out.id = trimSpaceBytesFast(v)
 				matched++
 			case "label":
-				out.label = bytes.TrimSpace(v)
+				out.label = trimSpaceBytesFast(v)
 				matched++
 			case "message", "msg":
-				out.message = bytes.TrimSpace(v)
+				out.message = trimSpaceBytesFast(v)
 				matched++
 			case "progress", "pct":
 				if pv, valid := parseProgressValueBytes(v); valid {
@@ -979,7 +1166,7 @@ func (p *Parser) handleOSC7501Bytes(body []byte) {
 	if p.cb.OnStatus == nil {
 		return
 	}
-	trimmed := bytes.TrimSpace(body)
+	trimmed := trimSpaceBytesFast(body)
 	if len(trimmed) == 0 {
 		return
 	}
@@ -1125,81 +1312,84 @@ func (p *Parser) handleOSC7577(body string) {
 	}
 	rec := protocol.ResumeRecord{UpdatedAt: now}
 	matched := false
-	for _, part := range strings.Split(trimmed, sep) {
+	for rest := trimmed; ; {
+		part, after, hasSep := strings.Cut(rest, sep)
 		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
-		k, v, ok := strings.Cut(part, "=")
-		if !ok {
-			continue
-		}
-		key := strings.TrimSpace(k)
-		keyLower := strings.ToLower(key)
-		val := strings.TrimSpace(v)
-		switch {
-		case keyLower == "command" || keyLower == "cmd":
-			if strings.HasPrefix(val, "[") {
-				var list []string
-				if err := segjson.Unmarshal([]byte(val), &list); err == nil {
-					rec.Command = list
-					matched = true
-					continue
-				}
-			}
-			rec.Command = splitShellWords(val)
-			matched = true
-		case keyLower == "arg" || keyLower == "argv":
-			rec.Command = append(rec.Command, val)
-			matched = true
-		case keyLower == "dir" || keyLower == "cwd" || keyLower == "pwd":
-			if d := parseOSC7Dir(val); d != "" {
-				rec.Dir = d
-			} else {
-				rec.Dir = val
-			}
-			matched = true
-		case keyLower == "env":
-			if strings.HasPrefix(val, "{") {
-				var m map[string]string
-				if err := segjson.Unmarshal([]byte(val), &m); err == nil {
-					if rec.Env == nil {
-						rec.Env = make(map[string]string, len(m))
+		if part != "" {
+			if k, v, ok := strings.Cut(part, "="); ok {
+				key := strings.TrimSpace(k)
+				keyLower := strings.ToLower(key)
+				val := strings.TrimSpace(v)
+				switch {
+				case keyLower == "command" || keyLower == "cmd":
+					if strings.HasPrefix(val, "[") {
+						var list []string
+						if err := segjson.Unmarshal([]byte(val), &list); err == nil {
+							rec.Command = list
+							matched = true
+							goto next7577
+						}
 					}
-					for ek, ev := range m {
+					rec.Command = splitShellWords(val)
+					matched = true
+				case keyLower == "arg" || keyLower == "argv":
+					rec.Command = append(rec.Command, val)
+					matched = true
+				case keyLower == "dir" || keyLower == "cwd" || keyLower == "pwd":
+					if d := parseOSC7Dir(val); d != "" {
+						rec.Dir = d
+					} else {
+						rec.Dir = val
+					}
+					matched = true
+				case keyLower == "env":
+					if strings.HasPrefix(val, "{") {
+						var m map[string]string
+						if err := segjson.Unmarshal([]byte(val), &m); err == nil {
+							if rec.Env == nil {
+								rec.Env = make(map[string]string, len(m))
+							}
+							for ek, ev := range m {
+								rec.Env[ek] = ev
+							}
+							matched = true
+							goto next7577
+						}
+					}
+					if ek, ev, hasEq := strings.Cut(val, "="); hasEq && ek != "" {
+						if rec.Env == nil {
+							rec.Env = make(map[string]string)
+						}
 						rec.Env[ek] = ev
+						matched = true
 					}
-					matched = true
-					continue
+				case strings.HasPrefix(keyLower, "env."):
+					ek := key[len("env."):]
+					if ek != "" {
+						if rec.Env == nil {
+							rec.Env = make(map[string]string)
+						}
+						rec.Env[ek] = val
+						matched = true
+					}
+				case keyLower == "chosen":
+					if b, ok := parseBoolToken(val); ok {
+						rec.Chosen = b
+						matched = true
+					}
+				case keyLower == "trusted":
+					if b, ok := parseBoolToken(val); ok {
+						rec.Trusted = b
+						matched = true
+					}
 				}
-			}
-			if ek, ev, hasEq := strings.Cut(val, "="); hasEq && ek != "" {
-				if rec.Env == nil {
-					rec.Env = make(map[string]string)
-				}
-				rec.Env[ek] = ev
-				matched = true
-			}
-		case strings.HasPrefix(keyLower, "env."):
-			ek := key[len("env."):]
-			if ek != "" {
-				if rec.Env == nil {
-					rec.Env = make(map[string]string)
-				}
-				rec.Env[ek] = val
-				matched = true
-			}
-		case keyLower == "chosen":
-			if b, ok := parseBoolToken(val); ok {
-				rec.Chosen = b
-				matched = true
-			}
-		case keyLower == "trusted":
-			if b, ok := parseBoolToken(val); ok {
-				rec.Trusted = b
-				matched = true
 			}
 		}
+	next7577:
+		if !hasSep {
+			break
+		}
+		rest = after
 	}
 	if matched {
 		p.cb.OnResume(rec)
@@ -1309,7 +1499,7 @@ func (p *Parser) handleOSC26Bytes(body []byte) {
 		} else {
 			field = rest
 		}
-		field = bytes.TrimSpace(field)
+		field = trimSpaceBytesFast(field)
 		if len(field) > 0 {
 			eq := bytes.IndexByte(field, '=')
 			if eq < 0 {
@@ -1318,7 +1508,7 @@ func (p *Parser) handleOSC26Bytes(body []byte) {
 					matched = true
 				}
 			} else {
-				k := bytes.TrimSpace(field[:eq])
+				k := trimSpaceBytesFast(field[:eq])
 				v := field[eq+1:]
 				var kBuf [16]byte
 				var kKey string
@@ -1333,7 +1523,7 @@ func (p *Parser) handleOSC26Bytes(body []byte) {
 				} else {
 					kKey = strings.ToLower(string(k))
 				}
-				v = bytes.TrimSpace(v)
+				v = trimSpaceBytesFast(v)
 				switch kKey {
 				case "agent", "name", "provider", "kind":
 					agentRaw = v

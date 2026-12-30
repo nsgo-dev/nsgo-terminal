@@ -456,12 +456,79 @@ func (d *wsDataConn) WriteFrame(typ byte, payload []byte) error {
 func (d *wsDataConn) ReadFrame() (byte, []byte, error) {
 	d.readMu.Lock()
 	defer d.readMu.Unlock()
+	// Zero-copy fast path: each WriteFrame sends a single binary WS message containing
+	// the full [5-byte header][payload] frame.
+	if d.reader.offset >= len(d.reader.buf) {
+		for {
+			typ, data, err := d.conn.Read(d.ctx)
+			if err != nil {
+				if isWSNormalClose(err) {
+					return 0, nil, io.EOF
+				}
+				return 0, nil, err
+			}
+			if typ != websocket.MessageBinary || len(data) == 0 {
+				continue
+			}
+			if len(data) >= protocol.FrameHeaderSize {
+				frameTyp := data[0]
+				length := binary.BigEndian.Uint32(data[1:protocol.FrameHeaderSize])
+				if length > protocol.MaxFrameSize {
+					return 0, nil, protocol.ErrFrameTooLarge
+				}
+				if len(data) == protocol.FrameHeaderSize+int(length) {
+					if length == 0 {
+						return frameTyp, nil, nil
+					}
+					return frameTyp, data[protocol.FrameHeaderSize:], nil
+				}
+			}
+			d.reader.buf = data
+			d.reader.offset = 0
+			break
+		}
+	}
 	return protocol.ReadFrame(d.reader)
 }
 
 func (d *wsDataConn) ReadFrameInto(dst []byte) (byte, []byte, error) {
 	d.readMu.Lock()
 	defer d.readMu.Unlock()
+	if d.reader.offset >= len(d.reader.buf) {
+		for {
+			typ, data, err := d.conn.Read(d.ctx)
+			if err != nil {
+				if isWSNormalClose(err) {
+					return 0, nil, io.EOF
+				}
+				return 0, nil, err
+			}
+			if typ != websocket.MessageBinary || len(data) == 0 {
+				continue
+			}
+			if len(data) >= protocol.FrameHeaderSize {
+				frameTyp := data[0]
+				length := binary.BigEndian.Uint32(data[1:protocol.FrameHeaderSize])
+				if length > protocol.MaxFrameSize {
+					return 0, nil, protocol.ErrFrameTooLarge
+				}
+				if len(data) == protocol.FrameHeaderSize+int(length) {
+					if length == 0 {
+						return frameTyp, nil, nil
+					}
+					payload := data[protocol.FrameHeaderSize:]
+					if int(length) <= len(dst) {
+						copy(dst[:length], payload)
+						return frameTyp, dst[:length], nil
+					}
+					return frameTyp, payload, nil
+				}
+			}
+			d.reader.buf = data
+			d.reader.offset = 0
+			break
+		}
+	}
 	return protocol.ReadFrameInto(d.reader, dst)
 }
 

@@ -75,7 +75,7 @@ func specialPaneStyle(store *state.Store, blockID string) core.Style {
 	if w := store.ActiveWindow(); w != nil && w.Layout != nil {
 		focused = w.Layout.FocusedBlockID == blockID
 		if w.Layout.Tiled != nil && w.Layout.Tiled.Tree != nil {
-			multi = len(w.Layout.Tiled.Tree.BlockOrder()) > 1
+			multi = w.Layout.Tiled.Tree.HasMultipleBlocks()
 		}
 	}
 	var borders core.Edges
