@@ -61,6 +61,8 @@ jobs:
     env:
       TARGET: ${{ matrix.target }}
       WEFT_SOCKET: ${{ github.workspace }}/.ci-weft.sock
+      # actool compiles the app's Icon Composer icon only from Xcode 26 on. The macOS 15 image's default, Xcode 16.4, finds no icon in it for iOS and leaves macOS with the plain PNG. The other systems ignore this.
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
         with:
