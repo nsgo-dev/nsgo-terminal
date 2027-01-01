@@ -17,6 +17,10 @@ concurrency:
   group: warm-cache
   cancel-in-progress: true
 
+# On Blacksmith's Linux machines GOCACHEPROG serves Go's build cache from one every branch and pull request of the repository writes to, so the cache a release restores is built without it.
+env:
+  GOCACHEPROG: ""
+
 jobs:
   macos:
     name: Warm macOS (DMG + CLI)
