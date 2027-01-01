@@ -15,6 +15,8 @@ permissions:
   contents: read
 
 env:
+  # On Blacksmith's Linux machines GOCACHEPROG serves Go's build cache from one every branch and pull request of the repository writes to, so a release, which publishes what it builds, leaves it out and restores only what warm-cache.yml saved on main.
+  GOCACHEPROG: ""
   MACOS_SIGNING_IDENTITY: "Developer ID Application: YLDM Co., Ltd. (LXCL4Z68GU)"
 
 jobs:
