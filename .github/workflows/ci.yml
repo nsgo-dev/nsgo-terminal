@@ -61,8 +61,6 @@ jobs:
     env:
       TARGET: ${{ matrix.target }}
       WEFT_SOCKET: ${{ github.workspace }}/.ci-weft.sock
-      # actool compiles the app's Icon Composer icon only from Xcode 26 on. The macOS 15 image's default, Xcode 16.4, finds no icon in it for iOS and leaves macOS with the plain PNG. The other systems ignore this.
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
         with:
@@ -79,6 +77,10 @@ jobs:
           go test ./pkg/layout ./pkg/osc ./pkg/protocol
           (cd apps/terminal && go tool nsgo build -target "$TARGET" -channel none -installers=false -output dist)
           go tool nsgo test -run '^TestBootAndInitialRender$' ./apps/terminal
+      - name: Select Xcode 26.3
+        # actool compiles the app's Icon Composer icon only from Xcode 26 on; with the image's default, Xcode 16.4, it finds no icon. The macOS job keeps the default and its PNG icon, as Xcode 26.3's actool crashes on macOS 15 when it compiles the icon for macOS.
+        if: matrix.target == 'ios'
+        run: echo 'DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer' >> "$GITHUB_ENV"
       - name: Build and verify client package
         if: matrix.target == 'android_arm64' || matrix.target == 'web' || matrix.target == 'ios'
         run: scripts/build-client.sh "$TARGET" "$RUNNER_TEMP/verified"
