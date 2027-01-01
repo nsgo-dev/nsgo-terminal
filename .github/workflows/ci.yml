@@ -48,7 +48,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: macOS, target: macos_arm64, runner: blacksmith-6vcpu-macos-15 }
+          - { name: macOS, target: macos_arm64, runner: blacksmith-6vcpu-macos-26 }
           - { name: Windows, target: windows_x64, runner: windows-latest }
           - { name: Android, target: android_arm64, runner: blacksmith-2vcpu-ubuntu-2404 }
           - { name: iOS, target: ios, runner: blacksmith-6vcpu-macos-15 }
@@ -77,8 +77,15 @@ jobs:
           go test ./pkg/layout ./pkg/osc ./pkg/protocol
           (cd apps/terminal && go tool nsgo build -target "$TARGET" -channel none -installers=false -output dist)
           go tool nsgo test -run '^TestBootAndInitialRender$' ./apps/terminal
+      - name: Check the macOS app's compiled icon
+        # Where actool cannot compile the Icon Composer icon, nsgo build only warns and packs the PNG, which has no asset catalog.
+        if: matrix.target == 'macos_arm64'
+        run: |
+          app=(apps/terminal/dist/Weft-*-macos_arm64/Weft.app)
+          test "$(plutil -extract CFBundleIconName raw "${app[0]}/Contents/Info.plist")" = AppIcon
+          xcrun assetutil --info "${app[0]}/Contents/Resources/Assets.car" | grep -F '"AppIcon"'
       - name: Select Xcode 26.3
-        # actool compiles the app's Icon Composer icon only from Xcode 26 on; with the image's default, Xcode 16.4, it finds no icon. The macOS job keeps the default and its PNG icon, as Xcode 26.3's actool crashes on macOS 15 when it compiles the icon for macOS.
+        # actool compiles the app's Icon Composer icon only from Xcode 26 on; with the image's default, Xcode 16.4, it finds no icon.
         if: matrix.target == 'ios'
         run: echo 'DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer' >> "$GITHUB_ENV"
       - name: Build and verify client package
