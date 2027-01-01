@@ -78,8 +78,8 @@ jobs:
 
   linux-and-windows:
     name: Warm Linux & Windows (Installers + CLI)
-    # Same runner as the release job: NSGO_TEST_RUNNER=cirun-linux moves both to a GCP Spot VM defined in nsgo-dev/.cirun, whose home directory differs from the hosted runner's, and a cache saved under one home is not restored under the other.
-    runs-on: ${{ vars.NSGO_TEST_RUNNER && format('{0}--{1}', vars.NSGO_TEST_RUNNER, github.run_id) || 'ubuntu-latest' }}
+    # Same runner as the release job: on Blacksmith the cache actions save to Blacksmith's own cache, which GitHub's runners do not read.
+    runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 30
     env:
       GOFLAGS: -trimpath
