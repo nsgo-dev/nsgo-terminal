@@ -18,8 +18,8 @@ jobs:
   go-test:
     name: Linux
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    # NSGO_TEST_RUNNER=cirun-linux moves this job to a GCP Spot VM defined in nsgo-dev/.cirun, outside the organization's 20 shared runners; fork pull requests get no repository variables and keep the hosted runner.
-    runs-on: ${{ vars.NSGO_TEST_RUNNER && format('{0}--{1}', vars.NSGO_TEST_RUNNER, github.run_id) || 'ubuntu-latest' }}
+    # Every job but Windows runs on Blacksmith's machines, outside the organization's 20 shared runners; fork pull requests' too.
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -48,11 +48,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: macOS, target: macos_arm64, runner: macos-15 }
+          - { name: macOS, target: macos_arm64, runner: blacksmith-6vcpu-macos-15 }
           - { name: Windows, target: windows_x64, runner: windows-latest }
-          - { name: Android, target: android_arm64, runner: ubuntu-latest }
-          - { name: iOS, target: ios, runner: macos-15 }
-          - { name: Web/WASM, target: web, runner: ubuntu-latest }
+          - { name: Android, target: android_arm64, runner: blacksmith-2vcpu-ubuntu-2404 }
+          - { name: iOS, target: ios, runner: blacksmith-6vcpu-macos-15 }
+          - { name: Web/WASM, target: web, runner: blacksmith-4vcpu-ubuntu-2404 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 35
     defaults:

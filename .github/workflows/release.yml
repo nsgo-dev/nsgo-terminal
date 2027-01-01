@@ -208,8 +208,8 @@ jobs:
 
   linux-and-windows:
     name: Build Linux & Windows (Installers + CLI)
-    # Same runner as warm-cache.yml's job, so the cache it saved restores here: NSGO_TEST_RUNNER=cirun-linux moves both to a GCP Spot VM defined in nsgo-dev/.cirun. It only builds; publish stays on a hosted runner.
-    runs-on: ${{ vars.NSGO_TEST_RUNNER && format('{0}--{1}', vars.NSGO_TEST_RUNNER, github.run_id) || 'ubuntu-latest' }}
+    # Same runner as warm-cache.yml's job, so the cache it saved restores here: on Blacksmith the cache actions use Blacksmith's own cache, which GitHub's runners do not read. It only builds; publish stays on a hosted runner.
+    runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 30
     permissions:
       contents: read
@@ -305,10 +305,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Android stays on a hosted runner, as it signs the APK with the release keystore.
         include:
           - { name: Android, target: android_arm64, runner: ubuntu-latest }
           - { name: iOS, target: ios, runner: macos-15 }
-          - { name: Web/WASM, target: web, runner: ubuntu-latest }
+          - { name: Web/WASM, target: web, runner: blacksmith-4vcpu-ubuntu-2404 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 35
     defaults:
