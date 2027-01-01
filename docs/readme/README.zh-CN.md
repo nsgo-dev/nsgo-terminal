@@ -129,7 +129,7 @@ func Root(cx *core.Scope) core.Node {
 
 ## 开发
 
-需要 Go 1.27.5。iOS 构建需要装有 Xcode 的 Mac。
+需要 Go 1.27.5。iOS 构建需要装有 Xcode 26 或更高版本的 Mac。
 
 ```sh
 make install-cli    # 构建 weft CLI 并安装到 ~/.local/bin

@@ -28,6 +28,8 @@ jobs:
       contents: read
     env:
       GOFLAGS: -trimpath
+      # The image's default, Xcode 16.4, cannot compile the app's Icon Composer icon, which would ship as the plain PNG.
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
         with:
@@ -359,6 +361,8 @@ jobs:
       - name: Package iOS IPA
         if: matrix.target == 'ios'
         env:
+          # The image's default, Xcode 16.4, cannot compile the app's Icon Composer icon.
+          DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
           PROFILE: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
           CERTIFICATE: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 && secrets.IOS_DISTRIBUTION_P12 || '' }}
           CERTIFICATE_PASSWORD: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 && secrets.IOS_DISTRIBUTION_P12_PASSWORD || '' }}

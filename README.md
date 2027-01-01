@@ -129,7 +129,7 @@ Read the [embedding guide](https://nsgo.dev/weft/docs/embed/) for sessions, save
 
 ## Development
 
-Requires Go 1.27.5. iOS builds need a Mac with Xcode.
+Requires Go 1.27.5. iOS builds need a Mac with Xcode 26 or later.
 
 ```sh
 make install-cli    # build the weft CLI into ~/.local/bin

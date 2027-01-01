@@ -131,7 +131,7 @@ WEFT_TOKEN=TOKEN weft server start --ws 0.0.0.0:7502 --allow-origin https://weft
 ### iOS 与 Android
 
 ```bash
-# iOS 真机与模拟器构建均需 Xcode
+# iOS 真机与模拟器构建均需 Xcode 26 或更高版本
 make build-ios
 (cd apps/terminal && go tool nsgo build -target ios_simulator)
 make build-android
