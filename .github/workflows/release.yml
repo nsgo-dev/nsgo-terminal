@@ -22,7 +22,8 @@ env:
 jobs:
   macos:
     name: Build & Sign macOS (DMG + CLI)
-    runs-on: macos-15
+    # The app's Icon Composer icon compiles for macOS only on macOS 26. Stays on a hosted runner, as it signs the release.
+    runs-on: macos-26
     timeout-minutes: 60
     permissions:
       contents: read
@@ -114,7 +115,7 @@ jobs:
             -sign "${IDENTITY}" \
             -output "$RUNNER_TEMP/packages")
 
-      - name: Verify macOS app & DMG signatures and notarization
+      - name: Verify macOS app icon, app & DMG signatures and notarization
         run: |
           shopt -s nullglob
           for target in macos_arm64 macos_x64; do
@@ -123,6 +124,9 @@ jobs:
               echo "::error::Expected 1 Weft.app for $target, found ${#apps[@]}"
               exit 1
             fi
+            # Where actool cannot compile the Icon Composer icon, nsgo build only warns and packs the PNG, which has no asset catalog.
+            test "$(plutil -extract CFBundleIconName raw "${apps[0]}/Contents/Info.plist")" = AppIcon
+            xcrun assetutil --info "${apps[0]}/Contents/Resources/Assets.car" | grep -F '"AppIcon"'
             codesign --verify --deep --strict --verbose=2 "${apps[0]}"
             codesign -dvv "${apps[0]}" 2>&1 | grep -F "Authority=$MACOS_SIGNING_IDENTITY"
             dmgs=("$RUNNER_TEMP"/packages/releases/*-"${target/_/-}".dmg)
